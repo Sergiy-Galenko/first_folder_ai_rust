@@ -1,0 +1,13 @@
+{
+  "name": "viter-files",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "tauri dev",
+    "build": "tauri build --bundles nsis --ci",
+    "verify": "cargo fmt --all --check && cargo clippy -p viter --all-targets --release --locked -- -D warnings && cargo clippy -p viter-ui --release --locked --target wasm32-unknown-unknown -- -D warnings && cargo test -p contracts -p viter --release --locked"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.1"
+  }
+}

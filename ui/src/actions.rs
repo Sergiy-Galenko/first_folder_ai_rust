@@ -1,0 +1,1558 @@
+use super::*;
+type Command = (&'static str, &'static str, &'static str, &'static str);
+pub const COMMANDS: &[Command] = &[
+    (
+        "saveworkspace",
+        "Зберегти простір|Save workspace",
+        "layers",
+        "",
+    ),
+    (
+        "loadworkspace",
+        "Відкрити простір|Open workspace",
+        "folders",
+        "",
+    ),
+    (
+        "remember",
+        "Вигляд лише тут|Remember folder view",
+        "bookmark",
+        "",
+    ),
+    (
+        "forgetview",
+        "Скинути вигляд папки|Forget folder view",
+        "x",
+        "",
+    ),
+    ("open", "Відкрити|Open", "external-link", "Enter"),
+    ("quick", "Швидкий перегляд|Quick Look", "eye", "Space"),
+    ("props", "Властивості|Properties", "info", "Alt+Enter"),
+    ("help", "Довідка пошуку|Search help", "search", "F1"),
+    ("newtab", "Нова вкладка|New tab", "plus", "Ctrl+T"),
+    ("close", "Закрити вкладку|Close tab", "x", "Ctrl+W"),
+    (
+        "reopen",
+        "Повернути вкладку|Restore tab",
+        "history",
+        "Ctrl+Shift+T",
+    ),
+    ("next", "Наступна вкладка|Next tab", "layers", "Ctrl+Tab"),
+    ("window", "Нове вікно|New window", "plus", "Ctrl+N"),
+    ("back", "Назад|Back", "arrow-left", "Alt+ArrowLeft"),
+    ("forward", "Уперед|Forward", "arrow-right", "Alt+ArrowRight"),
+    ("up", "Вгору|Up", "arrow-up", "Alt+ArrowUp"),
+    ("path", "Шлях|Path", "folder-open", "Ctrl+L"),
+    ("search", "Пошук|Search", "search", "Ctrl+F"),
+    ("palette", "Команди|Commands", "command", "Ctrl+K"),
+    ("refresh", "Оновити|Refresh", "refresh-cw", "F5"),
+    ("mode:0", "Список|List", "list", "Ctrl+1"),
+    ("mode:1", "Сітка|Grid", "layout-grid", "Ctrl+2"),
+    ("mode:2", "Колонки|Columns", "columns-3", "Ctrl+3"),
+    (
+        "mode:3",
+        "Галерея|Gallery",
+        "gallery-horizontal-end",
+        "Ctrl+4",
+    ),
+    ("side", "Навігація|Sidebar", "panel-left", "Ctrl+B"),
+    ("info", "Інспектор|Inspector", "panel-right", "Alt+P"),
+    ("split", "Дві панелі|Dual panes", "split", "Ctrl+Shift+S"),
+    ("select", "Виділити все|Select all", "check", "Ctrl+A"),
+    ("copy", "Копіювати|Copy", "copy", "Ctrl+C"),
+    ("cut", "Вирізати|Cut", "scissors", "Ctrl+X"),
+    ("paste", "Вставити|Paste", "clipboard-paste", "Ctrl+V"),
+    (
+        "copyPath",
+        "Копіювати шлях|Copy path",
+        "copy",
+        "Ctrl+Shift+C",
+    ),
+    (
+        "mkdir",
+        "Створити папку|New folder",
+        "folder-plus",
+        "Ctrl+Shift+N",
+    ),
+    ("file", "Створити файл|New file", "file", ""),
+    ("rename", "Перейменувати|Rename", "pencil", "F2"),
+    (
+        "undo",
+        "Повернути переміщення|Undo move",
+        "history",
+        "Ctrl+Z",
+    ),
+    ("collect", "На полицю|Add to shelf", "inbox", "Ctrl+Shift+P"),
+    ("journal", "Журнал|Journal", "history", "Ctrl+J"),
+    ("settings", "Налаштування|Settings", "settings", "Ctrl+,"),
+    ("organize", "Розкласти|Organize", "layers", ""),
+    ("tags", "Теги|Tags", "tags", ""),
+    ("shelf", "Полиця|Shelf", "inbox", ""),
+    ("save", "Зберегти пошук|Save search", "save", ""),
+    ("clear", "Очистити фільтри|Clear filters", "x", ""),
+    ("sort", "Сортування|Sort", "arrow-down-up", ""),
+    ("more", "Ще|More", "ellipsis", "Shift+F10"),
+    ("dismiss", "Закрити|Dismiss", "x", ""),
+    ("pin", "Обране ±|Favorite ±", "star", ""),
+    (
+        "reveal",
+        "Показати в папці|Show in folder",
+        "folder-open",
+        "",
+    ),
+    ("duplicate", "Дублювати|Duplicate", "files", ""),
+    (
+        "duplicates",
+        "Знайти дублікати|Find duplicates",
+        "files",
+        "",
+    ),
+    (
+        "compare",
+        "Порівняти папки|Compare folders",
+        "folder-sync",
+        "",
+    ),
+    (
+        "othercopy",
+        "Копіювати в іншу панель|Copy to other pane",
+        "copy",
+        "",
+    ),
+    (
+        "othermove",
+        "Перемістити в іншу панель|Move to other pane",
+        "folders",
+        "",
+    ),
+    ("zip", "Створити ZIP|Create ZIP", "archive", ""),
+    ("extract", "Розпакувати|Extract", "package-open", ""),
+    ("bin", "Відкрити кошик|Open Recycle Bin", "trash-2", ""),
+    (
+        "index",
+        "Індексувати папку|Index folder",
+        "folder-search",
+        "",
+    ),
+    ("clearindex", "Очистити індекс|Clear index", "x", ""),
+    ("clearhistory", "Очистити недавні|Clear recent", "x", ""),
+    ("keys", "Клавіші|Shortcuts", "command", ""),
+    ("export", "Експорт JSON|Export JSON", "save", ""),
+    ("import", "Імпорт JSON|Import JSON", "download", ""),
+    ("saveprofile", "Зберегти профіль|Save profile", "save", ""),
+    (
+        "loadprofile",
+        "Завантажити профіль|Load profile",
+        "folder",
+        "",
+    ),
+    ("restore", "Повернути попереднє|Revert", "history", ""),
+    ("reset", "Стандартні|Defaults", "refresh-cw", ""),
+    ("tabpin", "Закріпити вкладку ±|Pin tab ±", "pin", ""),
+    ("tableft", "Вкладку ліворуч|Move tab left", "arrow-left", ""),
+    (
+        "tabright",
+        "Вкладку праворуч|Move tab right",
+        "arrow-right",
+        "",
+    ),
+    ("shelfcopy", "Копіювати сюди|Copy here", "copy", ""),
+    ("shelfmove", "Перемістити сюди|Move here", "folders", ""),
+    ("shelfclear", "Очистити полицю|Clear shelf", "x", ""),
+    ("shelfzip", "ZIP", "archive", ""),
+    ("stop", "Зупинити|Stop", "x", ""),
+];
+pub fn key_for<'a>(a: &'a App, c: &Command) -> &'a str {
+    a.prefs.keys.get(c.0).map(String::as_str).unwrap_or(c.3)
+}
+pub fn parent(s: &str) -> String {
+    let trimmed = s.trim_end_matches('\\');
+    let Some((dir, _)) = trimmed.rsplit_once('\\') else {
+        return s.into();
+    };
+    if dir.ends_with(':') {
+        format!("{dir}\\")
+    } else {
+        dir.into()
+    }
+}
+fn go(path: &str) {
+    let l = read(|a| {
+        let (mode, sort, rev) =
+            a.folders
+                .get(path)
+                .copied()
+                .unwrap_or((a.loc().mode, a.loc().sort, a.loc().rev));
+        Location {
+            mode,
+            sort,
+            rev,
+            ..Location::new(path)
+        }
+    });
+    load(read(|a| a.active), Some(l), false)
+}
+fn activate(i: usize) {
+    if read(|a| a.active != i) {
+        change(|a| a.active = i);
+        input("search").set_value(&read(|a| a.loc().text.clone()));
+        inspect()
+    }
+}
+fn show(id: &str, initial: String) {
+    change(|a| {
+        a.modal = id.into();
+        a.form = initial;
+        a.menu.clear()
+    });
+    let d = el("dialog").unchecked_into::<web_sys::HtmlDialogElement>();
+    if !d.open() {
+        let _ = d.show_modal();
+    }
+    later(|| {
+        if document().get_element_by_id("value").is_some() {
+            let field = input("value");
+            focus("value");
+            field.select();
+            if read(|a| a.modal == "rename") {
+                let s = field.value();
+                let n = s
+                    .strip_suffix(".tar.gz")
+                    .or_else(|| s.rsplit_once('.').map(|x| x.0))
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&s);
+                let _ = field.set_selection_range(0, n.encode_utf16().count() as u32);
+            }
+        }
+    })
+}
+pub fn close_modal() {
+    el("dialog")
+        .unchecked_into::<web_sys::HtmlDialogElement>()
+        .close();
+    change(|a| {
+        a.modal.clear();
+        a.quick.clear();
+        a.menu.clear()
+    });
+    focus(&format!("list{}", read(|a| a.active)));
+    inspect()
+}
+pub fn search_input() {
+    let s = input("search").value();
+    edit(|a| {
+        let p = a.pane_mut();
+        p.id += 1;
+        p.busy = true;
+        let l = p.loc_mut();
+        l.text = s;
+        l.scroll = 0;
+        a.timer = Some(Timeout::new(135, || {
+            edit(|a| a.timer = None);
+            refresh();
+            focus("search")
+        }));
+    })
+}
+fn select(i: usize, idx: usize, ctrl: bool, shift: bool) {
+    activate(i);
+    change(|a| {
+        let p = a.pane_mut();
+        if p.busy || idx >= p.rows.len() {
+            return;
+        }
+        let path = p.rows[idx].path.clone();
+        let anchor = p.loc().anchor.min(p.rows.len() - 1);
+        let keys = if shift {
+            p.rows[idx.min(anchor)..=idx.max(anchor)]
+                .iter()
+                .map(|e| e.path.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let l = p.loc_mut();
+        if !ctrl {
+            l.selected.clear()
+        }
+        l.cursor = path.clone();
+        if shift {
+            l.selected.extend(keys)
+        } else {
+            l.anchor = idx;
+            if !l.selected.insert(path.clone()) {
+                l.selected.remove(&path);
+            }
+        }
+    });
+    focus(&format!("list{i}"));
+    inspect()
+}
+fn reveal_cursor() {
+    let (i, top, h) = read(|a| {
+        let p = a.pane();
+        let idx = p
+            .rows
+            .iter()
+            .position(|e| e.path == p.loc().cursor)
+            .unwrap_or(0);
+        let (h, c) = geometry(p, &a.prefs);
+        (a.active, idx as i32 / c * h, h)
+    });
+    let e = el(&format!("list{i}"));
+    if top < e.scroll_top() {
+        e.set_scroll_top(top)
+    } else if top + h > e.scroll_top() + e.client_height() {
+        e.set_scroll_top(top + h - e.client_height())
+    }
+}
+fn target(e: &web_sys::MouseEvent, sel: &str) -> Option<web_sys::Element> {
+    e.target()?
+        .dyn_into::<web_sys::Element>()
+        .ok()?
+        .closest(sel)
+        .ok()
+        .flatten()
+}
+fn row(e: &web_sys::MouseEvent) -> Option<(usize, usize)> {
+    let t = target(e, "[data-row]")?;
+    Some((
+        t.get_attribute("data-pane")?.parse().ok()?,
+        t.get_attribute("data-row")?.parse().ok()?,
+    ))
+}
+pub fn click(e: web_sys::MouseEvent) {
+    if edit(|a| std::mem::take(&mut a.dragged)) {
+        return;
+    }
+    if let Some((i, n)) = row(&e) {
+        let double = edit(|a| {
+            let p = a.panes[i].rows[n].path.clone();
+            let now = js_sys_time();
+            let twice = a.last_click.0 == p
+                && now - a.last_click.1 < 430.
+                && !e.ctrl_key()
+                && !e.shift_key();
+            a.last_click = if twice { Default::default() } else { (p, now) };
+            twice
+        });
+        select(i, n, e.ctrl_key(), e.shift_key());
+        if double || read(|a| a.loc().mode == 2 && a.pane().current().is_some_and(|x| x.dir)) {
+            action("open")
+        }
+        return;
+    }
+    if let Some(t) = target(&e, "[data-pane]") {
+        activate(t.get_attribute("data-pane").unwrap().parse().unwrap())
+    }
+    if let Some(id) = target(&e, "[data-act]").and_then(|t| t.get_attribute("data-act")) {
+        action(&id)
+    } else if target(&e, ".list").is_some() {
+        change(|a| {
+            let l = a.pane_mut().loc_mut();
+            l.selected.clear();
+            l.cursor.clear()
+        });
+        inspect()
+    }
+}
+pub fn context(e: web_sys::MouseEvent) {
+    if target(&e, "input,textarea,pre").is_some() {
+        return;
+    }
+    e.prevent_default();
+    if read(|a| !a.modal.is_empty()) {
+        return;
+    }
+    if let Some((i, n)) = row(&e) {
+        activate(i);
+        if !read(|a| a.loc().selected.contains(&a.pane().rows[n].path)) {
+            select(i, n, false, false)
+        }
+    }
+    if let Some(t) = target(&e, ".tab button").and_then(|t| t.get_attribute("data-act")) {
+        action(&t.replace("close:", "tab:"));
+        show("tabmenu", String::new())
+    } else {
+        show("more", String::new())
+    }
+}
+pub fn middle(e: web_sys::MouseEvent) {
+    if e.button() == 1
+        && let Some((i, n)) = row(&e)
+    {
+        change(|a| {
+            let p = &mut a.panes[i];
+            let item = &p.rows[n];
+            if item.dir {
+                p.tabs.push(Tab {
+                    loc: Location::new(&item.path),
+                    ..Default::default()
+                })
+            }
+        })
+    }
+}
+pub fn option_change(e: web_sys::Event) {
+    let Some(t) = e
+        .target()
+        .and_then(|e| e.dyn_into::<web_sys::HtmlInputElement>().ok())
+    else {
+        return;
+    };
+    let Some(k) = t.get_attribute("data-option") else {
+        return;
+    };
+    let n = t.value_as_number() as i32;
+    change(|a| {
+        let p = &mut a.prefs;
+        match k.as_str() {
+            "font" => p.font = n,
+            "row" => p.row = n,
+            "left" => p.left = n,
+            "right" => p.right = n,
+            "zoom" => p.zoom = n,
+            _ => (),
+        }
+    });
+    persist();
+    measure(0);
+    measure(1)
+}
+pub fn keyboard(e: web_sys::KeyboardEvent) {
+    let key = e.key();
+    if let Some(grip) = e
+        .target()
+        .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+        .and_then(|el| el.get_attribute("data-resize"))
+        && matches!(key.as_str(), "ArrowLeft" | "ArrowRight" | "Home")
+    {
+        e.prevent_default();
+        let step = if key == "ArrowLeft" { -8 } else { 8 };
+        change(|a| {
+            if grip == "left" {
+                a.prefs.left = if key == "Home" {
+                    228
+                } else {
+                    (a.prefs.left + step).clamp(184, 340)
+                }
+            } else {
+                a.prefs.right = if key == "Home" {
+                    308
+                } else {
+                    (a.prefs.right - step).clamp(260, 440)
+                }
+            }
+        });
+        persist();
+        later(|| {
+            measure(0);
+            measure(1)
+        });
+        return;
+    }
+    let text = e
+        .target()
+        .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+        .is_some_and(|t| matches!(t.tag_name().as_str(), "INPUT" | "TEXTAREA" | "SELECT"));
+    let modal = read(|a| a.modal.clone());
+    if e.is_composing() {
+        return;
+    }
+    if modal == "quick" {
+        if key == "Escape" {
+            e.prevent_default();
+            close_modal();
+            return;
+        }
+        if matches!(
+            key.as_str(),
+            "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown"
+        ) {
+            e.prevent_default();
+            action(if matches!(key.as_str(), "ArrowLeft" | "ArrowUp") {
+                "prevfile"
+            } else {
+                "nextfile"
+            })
+        } else if key == " " {
+            e.prevent_default();
+            close_modal()
+        }
+        return;
+    }
+    if !modal.is_empty() {
+        if key == "Escape" && modal == "plan" {
+            close_modal()
+        }
+        if text && key == "Enter" && modal != "settings" && modal != "plan" {
+            e.prevent_default();
+            if modal == "palette" {
+                if let Ok(Some(b)) = document().query_selector(".cmd:not([hidden])") {
+                    b.unchecked_into::<web_sys::HtmlElement>().click()
+                }
+            } else if document().get_element_by_id("apply").is_some() {
+                action("apply")
+            }
+        }
+        return;
+    }
+    if text {
+        if key == "Escape" {
+            e.prevent_default();
+            action("clear");
+            focus(&format!("list{}", read(|a| a.active)))
+        }
+        if key == "Enter" {
+            focus(&format!("list{}", read(|a| a.active)))
+        }
+        if !e.ctrl_key() || !matches!(e.code().as_str(), "KeyL" | "KeyF" | "KeyK") {
+            return;
+        }
+    }
+    if matches!(key.as_str(), "Enter" | " ")
+        && document()
+            .active_element()
+            .is_some_and(|x| x.tag_name() == "BUTTON")
+    {
+        return;
+    }
+    let keyboard_code = e.code();
+    let k = if let Some(code) = keyboard_code
+        .strip_prefix("Key")
+        .or_else(|| keyboard_code.strip_prefix("Digit"))
+    {
+        code.to_owned()
+    } else if key == " " {
+        "Space".into()
+    } else {
+        key.clone()
+    };
+    let chord = format!(
+        "{}{}{}{}",
+        if e.ctrl_key() { "Ctrl+" } else { "" },
+        if e.alt_key() { "Alt+" } else { "" },
+        if e.shift_key() { "Shift+" } else { "" },
+        k
+    );
+    if let Some(c) = read(|a| COMMANDS.iter().find(|x| key_for(a, x) == chord)) {
+        e.prevent_default();
+        if !e.repeat() {
+            action(c.0)
+        }
+        return;
+    }
+    if key == "Delete" {
+        e.prevent_default();
+        error("Безпечність кошика не підтверджена. Видалення заблоковано. • Safe recycling unavailable.".into());
+        return;
+    }
+    if key == "F6" {
+        e.prevent_default();
+        if read(|a| a.prefs.split) {
+            activate(1 - read(|a| a.active))
+        }
+        focus(&format!("list{}", read(|a| a.active)));
+        return;
+    }
+    if key == " " && e.ctrl_key() {
+        e.prevent_default();
+        if let Some((i, n)) = read(|a| {
+            a.pane()
+                .rows
+                .iter()
+                .position(|x| x.path == a.loc().cursor)
+                .map(|n| (a.active, n))
+        }) {
+            select(i, n, true, false)
+        }
+        return;
+    }
+    if e.ctrl_key() || e.alt_key() {
+        return;
+    }
+    if read(|a| a.loc().mode == 2) && matches!(key.as_str(), "ArrowLeft" | "ArrowRight") {
+        action(if key == "ArrowLeft" { "up" } else { "open" });
+        return;
+    }
+    let pos = edit(|a| {
+        if key.chars().count() == 1 {
+            let now = js_sys_time();
+            if now - a.last > 850. {
+                a.typing.clear()
+            }
+            a.last = now;
+            a.typing.push_str(&key.to_lowercase());
+            return a
+                .pane()
+                .rows
+                .iter()
+                .position(|x| x.name.to_lowercase().starts_with(&a.typing));
+        }
+        let p = a.pane();
+        if p.rows.is_empty() {
+            return None;
+        }
+        let n = p
+            .rows
+            .iter()
+            .position(|x| x.path == p.loc().cursor)
+            .map_or(-1, |x| x as i32);
+        let (h, c) = geometry(p, &a.prefs);
+        let page = (p.height / h).max(1) * c;
+        let ix = match key.as_str() {
+            "Home" => 0,
+            "End" => p.rows.len() as i32 - 1,
+            "ArrowDown" => {
+                if n < 0 {
+                    0
+                } else {
+                    n + c
+                }
+            }
+            "ArrowUp" => n - c,
+            "ArrowLeft" => n - 1,
+            "ArrowRight" => n + 1,
+            "PageDown" => n + page,
+            "PageUp" => n - page,
+            _ => return None,
+        };
+        Some(ix.clamp(0, p.rows.len() as i32 - 1) as usize)
+    });
+    if let Some(n) = pos {
+        e.prevent_default();
+        select(read(|a| a.active), n, false, e.shift_key());
+        reveal_cursor()
+    }
+}
+fn js_sys_time() -> f64 {
+    web_sys::js_sys::Date::now()
+}
+
+fn history(back: bool) {
+    let ok = edit(|a| {
+        let t = a.pane_mut().tab_mut();
+        let (from, to) = if back {
+            (&mut t.back, &mut t.next)
+        } else {
+            (&mut t.next, &mut t.back)
+        };
+        if let Some(old) = from.pop() {
+            to.push(std::mem::replace(&mut t.loc, old));
+            true
+        } else {
+            false
+        }
+    });
+    if ok {
+        refresh()
+    }
+}
+fn plan() {
+    let (kind, items, dests, serial) = edit(|a| {
+        let kind = a.action.clone();
+        let root = a.dest.trim_end_matches('\\');
+        let dests = a
+            .work
+            .iter()
+            .enumerate()
+            .map(|(i, e)| {
+                if matches!(kind.as_str(), "mkdir" | "file" | "zip" | "extract") {
+                    return a.dest.clone();
+                }
+                if kind == "rename" {
+                    let stem = e
+                        .name
+                        .rsplit_once('.')
+                        .filter(|x| !x.0.is_empty())
+                        .map(|x| x.0)
+                        .unwrap_or(&e.name);
+                    let name = a
+                        .dest
+                        .replace("{name}", stem)
+                        .replace("{date:yyyy-MM-dd}", e.modified.get(..10).unwrap_or(""))
+                        .replace("{n:003}", &format!("{:03}", i + 1))
+                        .replace("{ext}", &e.ext);
+                    return format!(
+                        "{}\\{}",
+                        parent(&e.path).trim_end_matches('\\'),
+                        if e.ext.is_empty() && a.dest.ends_with(".{ext}") {
+                            name.trim_end_matches('.')
+                        } else {
+                            &name
+                        }
+                    );
+                }
+                let group = match a.rule {
+                    1 => a.tr(match e.kind() {
+                        "image" => "Зображення|Images",
+                        "archive" => "Архіви|Archives",
+                        "file-text" => "Документи|Documents",
+                        "music" => "Музика|Music",
+                        "video" => "Відео|Videos",
+                        "file-code" => "Код|Code",
+                        _ => "Інше|Other",
+                    }),
+                    2 => e.modified.get(..7).unwrap_or("Other"),
+                    3 => e
+                        .tags
+                        .split(',')
+                        .next()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("Other"),
+                    _ => "",
+                };
+                let name = if e.name.is_empty() {
+                    e.path.rsplit('\\').next().unwrap_or("")
+                } else {
+                    &e.name
+                };
+                if group.is_empty() {
+                    format!("{root}\\{name}")
+                } else {
+                    format!("{root}\\{group}\\{name}")
+                }
+            })
+            .collect();
+        a.serial += 1;
+        (kind, a.work.clone(), dests, a.serial)
+    });
+    request_plan(kind, items, dests, serial)
+}
+fn request_plan(kind: String, items: Vec<Entry>, dests: Vec<String>, serial: u32) {
+    change(|a| a.planning = true);
+    spawn_local(async move {
+        let result = call::<Plan>(Request::Plan(kind, items, dests)).await;
+        if read(|a| a.serial != serial) {
+            return;
+        }
+        change(|a| {
+            a.planning = false;
+            match result {
+                Ok(p) => {
+                    a.plan = p;
+                    a.modal = "plan".into();
+                    a.message.clear()
+                }
+                Err(e) => {
+                    a.message = e;
+                    a.modal.clear()
+                }
+            }
+        })
+    })
+}
+pub fn prepare(kind: &str, items: Vec<Entry>, dest: Option<String>) {
+    if read(|a| a.running) {
+        return;
+    }
+    if items.is_empty() {
+        error("Виберіть файли • Select files".into());
+        return;
+    }
+    close_modal();
+    edit(|a| {
+        a.excluded.clear();
+        a.work = items;
+        a.dest = dest.unwrap_or_else(|| a.loc().path.clone());
+        a.rule = usize::from(kind == "organize");
+        a.action = if kind == "organize" {
+            "move".into()
+        } else {
+            kind.into()
+        }
+    });
+    plan()
+}
+fn report(p: Plan) {
+    refresh_space();
+    let lines = p
+        .steps
+        .iter()
+        .map(|s| {
+            format!(
+                "{}  →  {}\n{}",
+                s.source.path,
+                s.dest,
+                if s.error.is_empty() { "✓" } else { &s.error }
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    change(|a| {
+        a.running = false;
+        a.status.clear();
+        a.cut.clear();
+        a.shelf.retain(|e| {
+            !p.steps
+                .iter()
+                .any(|s| s.error.is_empty() && s.source.path == e.path)
+        });
+    });
+    refresh();
+    if read(|a| a.prefs.split) {
+        load(1 - read(|a| a.active), None, false)
+    }
+    show("report", lines)
+}
+fn apply() {
+    let m = read(|a| a.modal.clone());
+    let v = input("value").value();
+    if v.trim().is_empty() && m != "tags" {
+        return;
+    }
+    let current = read(|a| a.loc().path.clone());
+    let files = read(|a| a.pane().chosen());
+    close_modal();
+    match m.as_str() {
+        "path" => go(v.trim_matches('"')),
+        "save" => change(|a| {
+            a.smart.insert(v, a.loc().clone());
+            save("smart", &a.smart)
+        }),
+        "tags" => run(Request::Tags(files, v), |_: serde_json::Value| refresh()),
+        "mkdir" | "file" => prepare(
+            &m,
+            vec![Entry::default()],
+            Some(format!("{}\\{v}", current.trim_end_matches('\\'))),
+        ),
+        "rename" => prepare("rename", files, Some(v)),
+        "zip" | "shelfzip" | "extract" => prepare(
+            if m == "extract" { "extract" } else { "zip" },
+            if m == "shelfzip" {
+                read(|a| a.shelf.clone())
+            } else {
+                files
+            },
+            Some(format!("{}\\{v}", current.trim_end_matches('\\'))),
+        ),
+        "index" => run(Request::Index(v), |n: usize| {
+            show("report", format!("SQLite · {n}"))
+        }),
+        "compare" => run(Request::Compare(current, v), |s| show("report", s)),
+        "saveworkspace" => persist_workspace(&v),
+        "loadworkspace" => {
+            run(
+                Request::Load(format!("workspace:{v}")),
+                |s: String| match serde_json::from_str::<Workspace>(&s) {
+                    Ok(w) => {
+                        change(|a| w.restore(a));
+                        load(0, None, false);
+                        if read(|a| a.prefs.split) {
+                            load(1, None, false)
+                        }
+                    }
+                    Err(_) => error("Простір не знайдено • Workspace not found".into()),
+                },
+            )
+        }
+        "saveprofile" => read(|a| save(&format!("profile:{v}"), &a.prefs)),
+        "loadprofile" => {
+            run(
+                Request::Load(format!("profile:{v}")),
+                |s: String| match serde_json::from_str::<Prefs>(&s) {
+                    Ok(p) if p.valid() => apply_prefs(p),
+                    _ => error("Профіль не знайдено • Profile not found".into()),
+                },
+            )
+        }
+        "import" => match serde_json::from_str::<(u8, Prefs)>(&v) {
+            Ok((1, p)) if p.valid() => {
+                show("confirmimport", serde_json::to_string_pretty(&p).unwrap())
+            }
+            _ => error("Некоректний JSON • Invalid profile".into()),
+        },
+        "shortcut" => {
+            let id = read(|a| a.work.first().map(|x| x.name.clone()).unwrap_or_default());
+            if !read(|a| {
+                let mut p = a.prefs.clone();
+                p.keys.insert(id.clone(), v.clone());
+                p.keys_valid()
+            }) {
+                error("Недопустима або зайнята комбінація • Invalid or duplicate shortcut".into())
+            } else {
+                edit(|a| {
+                    a.prefs.keys.insert(id, v);
+                });
+                persist()
+            }
+        }
+        _ => (),
+    }
+}
+fn apply_prefs(mut p: Prefs) {
+    change(|a| {
+        p.private = a.prefs.private;
+        a.previous = a.prefs.clone();
+        a.prefs = p;
+        a.pane_mut().loc_mut().mode = a.prefs.mode
+    });
+    persist();
+    refresh();
+    if read(|a| a.prefs.split) {
+        load(1 - read(|a| a.active), None, false)
+    }
+}
+pub fn action(id: &str) {
+    let (cmd, arg) = id.split_once(':').unwrap_or((id, ""));
+    let n = arg.parse::<usize>().unwrap_or_default();
+    let modal = read(|a| a.modal.clone());
+    if matches!(modal.as_str(), "palette" | "more" | "tabmenu" | "sort") {
+        close_modal()
+    }
+    let i = read(|a| a.active);
+    let chosen = || read(|a| a.pane().chosen());
+    let current = || {
+        read(|a| {
+            if a.modal == "quick" {
+                a.quick.get(a.position).cloned()
+            } else {
+                a.pane().current().cloned()
+            }
+        })
+    };
+    let loc = || read(|a| a.loc().clone());
+    if read(|a| a.pane().busy)
+        && matches!(
+            cmd,
+            "open"
+                | "rename"
+                | "cut"
+                | "copy"
+                | "paste"
+                | "collect"
+                | "organize"
+                | "duplicate"
+                | "quick"
+                | "tags"
+                | "mkdir"
+                | "file"
+        )
+    {
+        return;
+    }
+    match cmd {
+        "dismiss" => change(|a| a.message.clear()),
+        "cancel" => {
+            edit(|a| {
+                a.serial += 1;
+                a.planning = false
+            });
+            close_modal()
+        }
+        "apply" => apply(),
+        "help" => show(
+            "report",
+            read(|a| {
+                a.tr("Пошук · усі умови мають виконуватись\n|Search · all filters must match\n")
+                    .to_owned()
+                    + r#"
+pdf за останні 7 днів понад 5 МБ
+фото за жовтень 2026
+"звіт за курс" ext:docx,pdf -tag:Архів
+kind:video size:>500MiB modified:2026-01-01..2026-03-31
+скриншоти вчора
+name:"звіт 02" in:"D:\Проєкти"
+created:2026-01-01..2026-02-28
+size:<2,5MB
+"#
+            }),
+        ),
+        "window" => fire(Request::Window),
+        "bin" => fire(Request::RecycleBin),
+        "remember" | "forgetview" => change(|a| {
+            let l = a.loc().clone();
+            if cmd == "remember" {
+                a.folders.insert(l.path, (l.mode, l.sort, l.rev));
+            } else {
+                a.folders.remove(&l.path);
+            }
+            save("folders", &a.folders)
+        }),
+        "go" => go(arg),
+        "up" => {
+            let path = loc().path;
+            let root = parent(&path);
+            if path != root {
+                let mut l = Location::new(&root);
+                l.mode = loc().mode;
+                l.cursor = path.clone();
+                l.selected.insert(path);
+                load(i, Some(l), false)
+            }
+        }
+        "back" => history(true),
+        "forward" => history(false),
+        "refresh" => {
+            refresh_space();
+            edit(|a| a.message.clear());
+            refresh()
+        }
+        "activate" => activate(n),
+        "tab" | "next" | "newtab" | "reopen" | "close" | "tableft" | "tabright" | "tabpin" => {
+            change(|a| {
+                let p = &mut a.panes[i];
+                let j = p.index;
+                match cmd {
+                    "tab" => p.index = n,
+                    "next" => p.index = (j + 1) % p.tabs.len(),
+                    "newtab" => {
+                        let mut t = p.tab().clone();
+                        t.pinned = false;
+                        p.tabs.push(t);
+                        p.index = p.tabs.len() - 1
+                    }
+                    "reopen" => {
+                        if let Some(t) = a.closed.pop() {
+                            p.tabs.push(t);
+                            p.index = p.tabs.len() - 1
+                        }
+                    }
+                    "tabpin" => p.tab_mut().pinned = !p.tab().pinned,
+                    "tableft" | "tabright" => {
+                        let to = if cmd == "tableft" {
+                            j.saturating_sub(1)
+                        } else {
+                            (j + 1).min(p.tabs.len() - 1)
+                        };
+                        p.tabs.swap(j, to);
+                        p.index = to
+                    }
+                    _ => {
+                        let k = if arg.is_empty() { j } else { n };
+                        if !p.tabs[k].pinned {
+                            a.closed.push(p.tabs.remove(k));
+                            if p.tabs.is_empty() {
+                                p.tabs.push(Tab {
+                                    loc: Location::new("@pins"),
+                                    ..Default::default()
+                                })
+                            }
+                            p.index = if k < j {
+                                j - 1
+                            } else {
+                                j.min(p.tabs.len() - 1)
+                            }
+                        }
+                    }
+                }
+            });
+            refresh()
+        }
+        "side" | "info" | "split" => {
+            change(|a| match cmd {
+                "side" => a.prefs.side = !a.prefs.side,
+                "info" => a.prefs.info = !a.prefs.info,
+                _ => a.prefs.split = !a.prefs.split,
+            });
+            persist();
+            if cmd == "split" {
+                if read(|a| a.prefs.split) {
+                    load(1, None, false)
+                } else {
+                    activate(0)
+                }
+            }
+            inspect();
+            later(|| {
+                measure(0);
+                measure(1)
+            })
+        }
+        "mode" => {
+            change(|a| {
+                a.pane_mut().loc_mut().mode = n as u8;
+                a.prefs.mode = n as u8
+            });
+            persist();
+            inspect();
+            if n == 2 {
+                refresh()
+            }
+            later(move || {
+                measure(i);
+                reveal_cursor()
+            })
+        }
+        "scope" | "sortby" => {
+            change(|a| {
+                let l = a.pane_mut().loc_mut();
+                if cmd == "scope" {
+                    l.scope = n as u8
+                } else {
+                    l.rev = l.sort == n as u8 && !l.rev;
+                    l.sort = n as u8
+                }
+                l.scroll = 0
+            });
+            refresh()
+        }
+        "chip" | "clear" => {
+            let text = if cmd == "chip" {
+                read(|a| {
+                    a.pane()
+                        .filters
+                        .iter()
+                        .enumerate()
+                        .filter(|(j, _)| *j != n)
+                        .map(|(_, s)| s.clone())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+            } else {
+                edit(|a| a.pane_mut().loc_mut().scope = 0);
+                String::new()
+            };
+            input("search").set_value(&text);
+            search_input()
+        }
+        "search" => {
+            focus("search");
+            input("search").select()
+        }
+        "smart" => {
+            if let Some(l) = read(|a| a.smart.get(arg).cloned()) {
+                load(i, Some(l), false)
+            }
+        }
+        "forget" => change(|a| {
+            a.smart.remove(arg);
+            save("smart", &a.smart)
+        }),
+        "pin" => change(|a| {
+            let path = a.loc().path.clone();
+            if !path.starts_with('@') {
+                if a.pins.contains(&path) {
+                    a.pins.retain(|p| p != &path)
+                } else {
+                    a.pins.push(path)
+                }
+                save("@pins", &a.pins)
+            }
+        }),
+        "select" => change(|a| {
+            let p = a.pane_mut();
+            p.loc_mut().selected = p.rows.iter().map(|e| e.path.clone()).collect()
+        }),
+        "open" | "props" | "reveal" => {
+            if let Some(e) = current() {
+                if modal == "quick" {
+                    close_modal()
+                }
+                match cmd {
+                    "props" => fire(Request::Properties(e.path)),
+                    "reveal" => {
+                        let mut l = Location::new(&parent(&e.path));
+                        l.cursor = e.path.clone();
+                        l.selected.insert(e.path);
+                        load(i, Some(l), false)
+                    }
+                    _ if e.dir => go(&e.path),
+                    _ => fire(Request::Open(e.path)),
+                }
+            }
+        }
+        "quick" => {
+            if let Some(e) = current() {
+                edit(|a| {
+                    a.quick = if a.loc().selected.len() > 1 {
+                        a.pane().chosen()
+                    } else {
+                        a.pane().rows.clone()
+                    };
+                    a.position = a
+                        .quick
+                        .iter()
+                        .position(|x| x.path == e.path)
+                        .unwrap_or_default()
+                });
+                show("quick", String::new());
+                inspect()
+            }
+        }
+        "pdfprev" | "pdfnext" => {
+            edit(|a| {
+                if cmd == "pdfprev" {
+                    a.pdf_page = a.pdf_page.saturating_sub(1)
+                } else {
+                    a.pdf_page += 1
+                }
+            });
+            fetch_preview()
+        }
+        "fit" | "less" | "larger" => change(|a| {
+            a.scale = match cmd {
+                "fit" => 0,
+                "less" => a.scale.max(50).saturating_sub(25).max(25),
+                _ => (a.scale.max(75) + 25).min(400),
+            }
+        }),
+        "prevfile" | "nextfile" => {
+            edit(|a| {
+                let len = a.quick.len();
+                a.position = (a.position + if cmd == "prevfile" { len - 1 } else { 1 }) % len
+            });
+            inspect()
+        }
+        "copyPath" => {
+            let s = chosen()
+                .iter()
+                .map(|x| x.path.as_str())
+                .collect::<Vec<_>>()
+                .join("\r\n");
+            let _promise = window().navigator().clipboard().write_text(&s);
+        }
+        "copy" | "cut" => {
+            let v = chosen();
+            let cut = cmd == "cut";
+            if !v.is_empty() {
+                run(
+                    Request::Clipboard(v.clone(), cut),
+                    move |_: serde_json::Value| {
+                        change(|a| {
+                            a.cut = if cut {
+                                v.into_iter().map(|e| e.path).collect()
+                            } else {
+                                vec![]
+                            }
+                        })
+                    },
+                )
+            }
+        }
+        "paste" => run(Request::Paste, |(items, cut): (Vec<Entry>, bool)| {
+            prepare(if cut { "move" } else { "copy" }, items, None)
+        }),
+        "collect" => change(|a| {
+            for e in a.pane().chosen() {
+                if !a.shelf.iter().any(|x| x.path == e.path) {
+                    a.shelf.push(e)
+                }
+            }
+        }),
+        "remove" => change(|a| {
+            a.shelf.remove(n);
+        }),
+        "shelfclear" => change(|a| a.shelf.clear()),
+        "shelfcopy" | "shelfmove" => prepare(&cmd[5..], read(|a| a.shelf.clone()), None),
+        "duplicate" => prepare("copy", chosen(), None),
+        "othercopy" | "othermove" => prepare(
+            &cmd[5..],
+            chosen(),
+            Some(read(|a| a.panes[1 - i].loc().path.clone())),
+        ),
+        "organize" => prepare(
+            "organize",
+            chosen()
+                .into_iter()
+                .filter(|e| !e.dir && !matches!(e.ext.as_str(), "part" | "crdownload"))
+                .collect(),
+            None,
+        ),
+        "updateplan" => {
+            let (kind, items, dests, serial) = edit(|a| {
+                a.serial += 1;
+                (
+                    a.plan.action.clone(),
+                    a.work.clone(),
+                    (0..a.work.len())
+                        .map(|i| input(&format!("out{i}")).value())
+                        .collect(),
+                    a.serial,
+                )
+            });
+            request_plan(kind, items, dests, serial)
+        }
+        "rule" | "method" | "destination" => {
+            edit(|a| match cmd {
+                "rule" => a.rule = n,
+                "method" => {
+                    a.action = if a.action == "copy" {
+                        "move".into()
+                    } else {
+                        "copy".into()
+                    }
+                }
+                _ => a.dest = input("destination").value(),
+            });
+            plan()
+        }
+        "exclude" => change(|a| {
+            if !a.excluded.insert(n) {
+                a.excluded.remove(&n);
+            }
+        }),
+        "execute" => {
+            if read(|a| a.running || a.planning || a.plan.steps.is_empty()) {
+                return;
+            }
+            if read(|a| {
+                matches!(a.plan.action.as_str(), "rename" | "move" | "copy")
+                    && a.plan
+                        .steps
+                        .iter()
+                        .enumerate()
+                        .any(|(i, s)| input(&format!("out{i}")).value() != s.dest)
+            }) {
+                action("updateplan");
+                return;
+            }
+            if read(|a| {
+                matches!(a.plan.action.as_str(), "move" | "copy")
+                    && input("destination").value() != a.dest
+            }) {
+                action("destination");
+                return;
+            }
+            let (id, skip) = read(|a| (a.plan.id, a.excluded.iter().copied().collect()));
+            change(|a| {
+                a.running = true;
+                a.status = "…".into();
+                a.modal.clear()
+            });
+            spawn_local(async move {
+                match call(Request::Run(id, skip)).await {
+                    Ok(p) => report(p),
+                    Err(e) => {
+                        edit(|a| {
+                            a.running = false;
+                            a.status.clear()
+                        });
+                        error(e);
+                        refresh()
+                    }
+                }
+            })
+        }
+        "undo" => run(Request::Undo, |p| {
+            change(|a| {
+                a.plan = p;
+                a.modal = "plan".into();
+                a.excluded.clear()
+            })
+        }),
+        "journal" => run(Request::Journal, |s| show("report", s)),
+        "stop" => fire(Request::Stop),
+        "duplicates" => run(Request::Duplicates(chosen()), |s| show("report", s)),
+        "path" | "index" => show(cmd, loc().path),
+        "compare" => show(cmd, read(|a| a.panes[1 - i].loc().path.clone())),
+        "mkdir" | "file" | "save" | "saveworkspace" | "loadworkspace" | "saveprofile"
+        | "loadprofile" | "import" | "keys" | "palette" | "more" | "shelf" | "sort" => {
+            show(cmd, String::new())
+        }
+        "rename" => {
+            if let Some(e) = current() {
+                show(
+                    cmd,
+                    if chosen().len() > 1 {
+                        "{name}_{n:003}.{ext}".into()
+                    } else {
+                        e.name
+                    },
+                )
+            }
+        }
+        "tags" => show(cmd, current().map(|e| e.tags).unwrap_or_default()),
+        "zip" | "shelfzip" => show(cmd, "Archive.zip".into()),
+        "extract" => show(cmd, "Archive".into()),
+        "settings" => {
+            edit(|a| a.previous = a.prefs.clone());
+            show(cmd, String::new())
+        }
+        "opt" | "theme" | "accent" => {
+            change(|a| {
+                let p = &mut a.prefs;
+                match cmd {
+                    "theme" => p.theme = n as u8,
+                    "accent" => p.accent = n as u8,
+                    _ => {
+                        let b = match arg {
+                            "en" => &mut p.en,
+                            "motion" => &mut p.motion,
+                            "binary" => &mut p.binary,
+                            "hidden" => &mut p.hidden,
+                            "system" => &mut p.system,
+                            "folders" => &mut p.folders,
+                            "private" => &mut p.private,
+                            _ => &mut p.thumbs,
+                        };
+                        *b = !*b
+                    }
+                }
+            });
+            persist();
+            if matches!(arg, "hidden" | "system" | "folders") {
+                refresh()
+            }
+        }
+        "profile" => {
+            let mut p = read(|a| a.prefs.clone());
+            p.row = [40, 32, 48, 40][n];
+            p.info = n != 0;
+            p.side = n != 0;
+            p.mode = u8::from(n == 2);
+            p.zoom = if n == 2 { 144 } else { 88 };
+            apply_prefs(p)
+        }
+        "restore" => apply_prefs(read(|a| a.previous.clone())),
+        "reset" => apply_prefs(Prefs::default()),
+        "export" => {
+            let mut p = read(|a| a.prefs.clone());
+            p.private = false;
+            show("export", serde_json::to_string_pretty(&(1, p)).unwrap())
+        }
+        "confirmimport" => {
+            let p = read(|a| serde_json::from_str(&a.form).unwrap());
+            close_modal();
+            apply_prefs(p)
+        }
+        "shortcut" => {
+            edit(|a| {
+                a.work = vec![Entry {
+                    name: arg.into(),
+                    ..Default::default()
+                }]
+            });
+            show(
+                cmd,
+                read(|a| key_for(a, COMMANDS.iter().find(|c| c.0 == arg).unwrap()).to_string()),
+            )
+        }
+        "clearhistory" => change(|a| {
+            a.recent.clear();
+            save("@recent", &a.recent)
+        }),
+        "clearindex" => run(Request::ClearIndex, |n: usize| {
+            show("report", format!("− {n}"))
+        }),
+        _ => (),
+    }
+}
+
+pub fn resize_move(e: web_sys::MouseEvent) {
+    if let Some((left, start, width)) = read(|a| a.resize) {
+        if e.buttons() & 1 == 0 {
+            finish_resize();
+            return;
+        }
+        let dx = e.client_x() - start;
+        change(|a| {
+            if left {
+                a.prefs.left = (width + dx).clamp(184, 340)
+            } else {
+                a.prefs.right = (width - dx).clamp(260, 440)
+            }
+        });
+        measure(0);
+        measure(1);
+    }
+}
+pub fn finish_resize() {
+    if edit(|a| a.resize.take().is_some()) {
+        persist();
+        later(|| {
+            measure(0);
+            measure(1)
+        })
+    }
+}
+pub fn start_drag(e: web_sys::MouseEvent) {
+    if let Some(h) = target(&e, "[data-resize]") {
+        let left = h.get_attribute("data-resize").as_deref() == Some("left");
+        edit(|a| {
+            a.resize = Some((
+                left,
+                e.client_x(),
+                if left { a.prefs.left } else { a.prefs.right },
+            ))
+        });
+        return;
+    }
+    if e.button() != 0 {
+        return;
+    }
+    edit(|a| {
+        a.dragged = false;
+        a.drag = if a.modal.is_empty() { row(&e) } else { None }
+    })
+}
+pub fn end_drag(e: web_sys::MouseEvent) {
+    finish_resize();
+    let Some((from, idx)) = edit(|a| a.drag.take()) else {
+        return;
+    };
+    let Some(source) = read(|a| a.panes[from].rows.get(idx).cloned()) else {
+        return;
+    };
+    let items = read(|a| {
+        let p = &a.panes[from];
+        if p.loc().selected.contains(&source.path) {
+            p.chosen()
+        } else {
+            vec![source.clone()]
+        }
+    });
+    let target_id = target(&e, "[data-act]")
+        .and_then(|t| t.get_attribute("data-act"))
+        .unwrap_or_default();
+    if target_id == "shelf" {
+        change(|a| {
+            a.dragged = true;
+            for item in items {
+                if !a.shelf.iter().any(|x| x.path == item.path) {
+                    a.shelf.push(item)
+                }
+            }
+        });
+        return;
+    }
+    let dest = if let Some((i, n)) = row(&e) {
+        if from == i && idx == n {
+            return;
+        }
+        read(|a| {
+            a.panes[i].rows.get(n).and_then(|x| {
+                if x.dir {
+                    Some(x.path.clone())
+                } else if from != i {
+                    Some(a.panes[i].loc().path.clone())
+                } else {
+                    None
+                }
+            })
+        })
+    } else if let Some(p) = target_id.strip_prefix("go:") {
+        Some(p.to_owned())
+    } else {
+        target(&e, "[data-pane]")
+            .and_then(|t| t.get_attribute("data-pane"))
+            .and_then(|s| s.parse::<usize>().ok())
+            .filter(|i| *i != from)
+            .map(|i| read(|a| a.panes[i].loc().path.clone()))
+    };
+    if let Some(dest) = dest.filter(|p| !p.starts_with('@')) {
+        edit(|a| a.dragged = true);
+        let same =
+            items.iter().all(|x| x.path.get(..2) == dest.get(..2)) && !dest.starts_with(r"\\");
+        prepare(
+            if e.shift_key() || same && !e.ctrl_key() {
+                "move"
+            } else {
+                "copy"
+            },
+            items,
+            Some(dest),
+        )
+    }
+}
+pub fn wheel(e: web_sys::WheelEvent) {
+    if !e.ctrl_key() || read(|a| a.loc().mode != 1) {
+        return;
+    }
+    e.prevent_default();
+    change(|a| {
+        a.prefs.zoom = (a.prefs.zoom + if e.delta_y() > 0. { -8 } else { 8 }).clamp(40, 160)
+    });
+    persist();
+    later(reveal_cursor)
+}

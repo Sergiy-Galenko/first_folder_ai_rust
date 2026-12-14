@@ -1,0 +1,53 @@
+{
+  "productName": "Viter Files",
+  "identifier": "ua.viter.files",
+  "version": "0.1.0",
+  "build": {
+    "beforeDevCommand": "trunk serve",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "trunk build --release",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "title": "Viter Files",
+        "width": 1440,
+        "height": 900,
+        "minWidth": 600,
+        "minHeight": 420,
+        "center": true,
+        "dragDropEnabled": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob:; object-src 'none'; frame-src 'none'; base-uri 'none'",
+      "capabilities": [
+        {
+          "identifier": "main-files",
+          "windows": ["main"],
+          "permissions": [
+            "allow-request",
+            "allow-media",
+            "core:event:allow-listen",
+            "core:event:allow-unlisten"
+          ]
+        }
+      ]
+    }
+  },
+  "bundle": {
+    "active": true,
+    "resources": ["notices/*"],
+    "targets": ["nsis"],
+    "icon": ["icons/icon.ico"],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["Ukrainian", "English"],
+        "displayLanguageSelector": true
+      }
+    }
+  }
+}

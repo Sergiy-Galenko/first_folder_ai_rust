@@ -1,0 +1,102 @@
+//! Opt-in render smoke test. Only the app's own WebView in a fresh fixture.
+use std::{thread, time::Duration};
+use webview2_com::{
+    CapturePreviewCompletedHandler,
+    Microsoft::Web::WebView2::Win32::COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
+};
+use windows_next::{Win32::UI::Shell::SHCreateStreamOnFileEx, core::HSTRING};
+pub fn start(w: tauri::WebviewWindow) {
+    let Some(root) = super::fixture() else { return };
+    thread::spawn(move || {
+        thread::sleep(Duration::from_secs(2));
+        for (name, width, height, script) in [
+            (
+                "list",
+                1440,
+                900,
+                "if(!document.querySelector('.right'))document.querySelector('[data-act=info]')?.click();document.querySelector('[data-act=settings]')?.click();document.querySelector('[data-act=\"theme:1\"]')?.click();document.querySelector('[data-act=cancel]')?.click();document.querySelector('[data-row=\"5\"]')?.click()",
+            ),
+            (
+                "grid",
+                1280,
+                720,
+                "document.querySelector('[data-act=\"mode:1\"]')?.click();document.querySelector('[data-act=settings]')?.click();document.querySelector('[data-act=\"theme:2\"]')?.click();document.querySelector('[data-act=cancel]')?.click()",
+            ),
+            (
+                "document",
+                1280,
+                720,
+                r#"document.querySelector('[data-act="info"]')?.click();document.querySelector('[data-act="mode:3"]')?.click();document.querySelector('[data-row][title$=".docx"]')?.click()"#,
+            ),
+            (
+                "narrow",
+                640,
+                480,
+                "document.querySelector('[data-act=\"mode:0\"]')?.click()",
+            ),
+            (
+                "organize",
+                1440,
+                900,
+                r#"let first=true;for (const item of document.querySelectorAll('#list0 [data-row]')) if(/\.(pdf|zip|png|jpg)$/i.test(item.title)){item.dispatchEvent(new MouseEvent('click',{bubbles:true,ctrlKey:!first}));first=false};setTimeout(()=>document.querySelector('[data-act="organize"]')?.click(),100)"#,
+            ),
+            (
+                "clear",
+                1280,
+                720,
+                "document.querySelector('[data-act=cancel]')?.click();",
+            ),
+            (
+                "search",
+                1280,
+                720,
+                "const s=document.querySelector('#search');s.value='Їжак';s.dispatchEvent(new Event('input',{bubbles:true}))",
+            ),
+            (
+                "quick",
+                1280,
+                720,
+                "document.querySelector('[data-row=\"0\"]')?.click();window.dispatchEvent(new KeyboardEvent('keydown',{key:' ',code:'Space'}))",
+            ),
+        ] {
+            w.set_size(tauri::LogicalSize::new(width, height)).unwrap();
+            for part in script.split_inclusive("click();") {
+                w.eval(format!("(()=>{{{part}}})()")).unwrap();
+                thread::sleep(Duration::from_millis(140));
+            }
+            thread::sleep(Duration::from_millis(700));
+            let path = root.join(format!("{name}.png"));
+            let (send, rx) = std::sync::mpsc::channel();
+            w.with_webview(move |wv| {
+                // SAFETY: capture on the owning UI thread. COM retains references through completion.
+                unsafe {
+                    let stream = SHCreateStreamOnFileEx(
+                        &HSTRING::from(path.as_os_str()),
+                        0x1012,
+                        0,
+                        true,
+                        None,
+                    )
+                    .unwrap();
+                    let callback =
+                        CapturePreviewCompletedHandler::create(Box::new(move |result| {
+                            let _ = send.send(result);
+                            Ok(())
+                        }));
+                    wv.controller()
+                        .CoreWebView2()
+                        .unwrap()
+                        .CapturePreview(
+                            COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
+                            &stream,
+                            &callback,
+                        )
+                        .unwrap();
+                }
+            })
+            .unwrap();
+            rx.recv_timeout(Duration::from_secs(6)).unwrap().unwrap();
+        }
+        let _ = w.close();
+    });
+}

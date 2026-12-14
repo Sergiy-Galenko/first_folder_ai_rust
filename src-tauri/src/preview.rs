@@ -1,0 +1,171 @@
+use crate::platform::*;
+mod office;
+use anyhow::{Result, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use std::{
+    fs::File,
+    io::{Cursor, Read},
+};
+pub fn preview(s: &str, v: &str, bound: u32) -> Result<(String, String)> {
+    let p = path(s)?;
+    let e = entry(p)?;
+    ensure!(e.version == v, "Файл змінився • File changed");
+    if e.dir || !e.local() {
+        return Ok(Default::default());
+    }
+    match e.ext.as_str() {
+        "docx" | "pptx" | "xlsx" | "odt" | "odp" | "ods" => {
+            ensure!(e.size.is_some_and(|n| n <= 128 << 20), "128 MiB");
+            let text = office::read(p, &e.ext).map_err(|_| {
+                anyhow::anyhow!("Не вдалося прочитати документ • Document preview unavailable")
+            })?;
+            ensure!(entry(p)?.version == v, "Файл змінився • File changed");
+            Ok((String::new(), text))
+        }
+        "jpg" | "jpeg" | "png" | "gif" | "webp" => {
+            ensure!(e.size.unwrap_or_default() < 64 * 1024 * 1024, "64 MiB");
+            let reader = image::ImageReader::open(p)?.with_guessed_format()?;
+            let (w, h) = reader.into_dimensions()?;
+            ensure!(u64::from(w) * u64::from(h) <= 24_000_000, "24 MP");
+            let mut image = image::open(p)?;
+            if let Ok(mut d) = image::ImageReader::open(p)?.into_decoder() {
+                use image::ImageDecoder;
+                if let Ok(o) = d.orientation() {
+                    image.apply_orientation(o)
+                }
+            }
+            let b = bound.clamp(48, 1600);
+            let mut buf = Cursor::new(Vec::new());
+            image
+                .thumbnail(b, b)
+                .write_to(&mut buf, image::ImageFormat::Jpeg)?;
+            Ok((
+                format!(
+                    "data:image/jpeg;base64,{}",
+                    STANDARD.encode(buf.into_inner())
+                ),
+                format!("{w} × {h}"),
+            ))
+        }
+        "txt" | "md" | "json" | "csv" | "rs" | "py" | "js" | "ts" | "css" | "xml" | "toml"
+        | "ini" | "log" | "html" | "svg" | "yaml" | "yml" | "cpp" | "c" | "h" | "sql" => {
+            let mut buf = vec![];
+            File::open(p)?.take(262145).read_to_end(&mut buf)?;
+            let cut = buf.len() > 262144;
+            buf.truncate(262144);
+            let mut text = if buf.starts_with(&[255, 254]) || buf.starts_with(&[254, 255]) {
+                let units: Vec<_> = buf[2..]
+                    .chunks_exact(2)
+                    .map(|x| {
+                        if buf[0] == 255 {
+                            u16::from_le_bytes([x[0], x[1]])
+                        } else {
+                            u16::from_be_bytes([x[0], x[1]])
+                        }
+                    })
+                    .collect();
+                String::from_utf16_lossy(&units)
+            } else {
+                String::from_utf8_lossy(&buf)
+                    .trim_start_matches('\u{feff}')
+                    .to_owned()
+            };
+            if cut {
+                text.push_str("\n… [256 KiB]")
+            }
+            Ok((String::new(), text))
+        }
+        "zip" => {
+            ensure!(e.size.unwrap_or_default() <= 128 * 1024 * 1024, "128 MiB");
+            let z = zip::ZipArchive::new(File::open(p)?)?;
+            Ok((
+                String::new(),
+                format!(
+                    "ZIP · {}\n{}",
+                    z.len(),
+                    z.file_names().take(300).collect::<Vec<_>>().join("\n")
+                ),
+            ))
+        }
+        _ => Ok(Default::default()),
+    }
+}
+
+/// CPU-only PDF rasterization. No interactive document or external URL handler.
+pub fn pdf(s: &str, version: &str, index: u32) -> Result<(String, String)> {
+    use hayro::{PixmapSettings, RenderCache, hayro_syntax::Pdf, render};
+    let e = entry(path(s)?)?;
+    ensure!(
+        e.ext == "pdf"
+            && e.local()
+            && !e.dir
+            && e.version == version
+            && e.size.is_some_and(|n| n <= 67108864)
+            && !s.starts_with(r"\\"),
+        "PDF · 64 MiB · local only"
+    );
+    let mut bytes = Vec::new();
+    File::open(s)?.take(67108865).read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() <= 67108864 && entry(path(s)?)?.version == e.version,
+        "Stale"
+    );
+    std::panic::catch_unwind(move || {
+        let doc = Pdf::new(bytes).map_err(|_| anyhow::anyhow!("PDF"))?;
+        let total = doc.pages().len();
+        let page = doc
+            .pages()
+            .get(index as usize)
+            .ok_or_else(|| anyhow::anyhow!("Page"))?;
+        let (w, h) = page.render_dimensions();
+        ensure!(
+            w.is_finite() && h.is_finite() && w > 0. && h > 0.,
+            "PDF size"
+        );
+        let scale = 1500. / w.max(h);
+        ensure!(
+            scale.is_finite() && w * scale >= 1. && h * scale >= 1.,
+            "PDF size"
+        );
+        let raster = render(
+            page,
+            &RenderCache::new(),
+            &Default::default(),
+            &Default::default(),
+            &PixmapSettings {
+                x_scale: scale,
+                y_scale: scale,
+                bg_color: hayro::vello_cpu::color::palette::css::WHITE,
+            },
+        );
+        let data = raster.into_png().map_err(|_| anyhow::anyhow!("PNG"))?;
+        Ok((
+            format!("data:image/png;base64,{}", STANDARD.encode(data)),
+            format!("{} / {total}", index + 1),
+        ))
+    })
+    .map_err(|_| anyhow::anyhow!("PDF renderer"))?
+}
+pub fn media(s: &str, v: &str) -> Result<Vec<u8>> {
+    let p = path(s)?;
+    let e = entry(p)?;
+    ensure!(
+        e.local()
+            && !s.starts_with(r"\\")
+            && e.version == v
+            && matches!(e.ext.as_str(), "mp3" | "wav" | "ogg" | "mp4" | "webm"),
+        "Local media only"
+    );
+    const LIMIT: u64 = 48 << 20;
+    ensure!(
+        e.size.is_some_and(|n| n <= LIMIT),
+        "Медіа до 48 MiB • Media limit 48 MiB"
+    );
+    let mut data = vec![];
+    File::open(p)?.take(LIMIT + 1).read_to_end(&mut data)?;
+    ensure!(
+        data.len() as u64 <= LIMIT && entry(p)?.version == v,
+        "Changed"
+    );
+    Ok(data)
+}
