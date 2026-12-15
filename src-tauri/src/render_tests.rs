@@ -23,6 +23,30 @@ pub fn start(w: tauri::WebviewWindow) {
                 r#"document.querySelector('#storage')?.click();document.querySelector('#workbench .primary')?.click()"#,
             ),
             (
+                "assistant",
+                1280,
+                800,
+                r#"document.querySelector('.wb-close')?.click();document.querySelector('[data-row][title$=".txt"]')?.click();document.querySelector('#ai-tool')?.click();document.querySelector('#workbench .primary')?.click()"#,
+            ),
+            (
+                "batch",
+                1280,
+                800,
+                r#"document.querySelector('.wb-close')?.click();document.querySelectorAll('[data-row][title$=".txt"]')[1]?.dispatchEvent(new MouseEvent('click',{bubbles:true,ctrlKey:true}));document.querySelector('#batch-rename')?.click()"#,
+            ),
+            (
+                "queue",
+                1280,
+                800,
+                r#"document.querySelector('[data-tool=queue]')?.click()"#,
+            ),
+            (
+                "files",
+                1280,
+                800,
+                r#"document.querySelector('[data-tool=files]')?.click()"#,
+            ),
+            (
                 "editor",
                 1280,
                 800,

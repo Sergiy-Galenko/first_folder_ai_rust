@@ -23,8 +23,25 @@ import {
   refreshMarks,
 } from "./developer.js";
 import { drives, smart, scan, sample } from "./disks.js";
+import {
+  files,
+  rename,
+  queue,
+  sync,
+  rules,
+  history,
+  monitor,
+} from "./files.js";
+import { assistant } from "./ai.js";
 
 const tools = {
+  assistant: ["Viter AI", "Viter AI", assistant],
+  files: ["Файли", "Files", files],
+  rename: ["Назви", "Rename", rename],
+  queue: ["Черга", "Queue", queue],
+  sync: ["Синхронізація", "Sync", sync],
+  rules: ["Правила", "Rules", rules],
+  history: ["Історія", "History", history],
   git: ["Git", "Git", git],
   editor: ["Редактор", "Editor", editor, true],
   json: ["JSON", "JSON", json, true],
@@ -71,7 +88,13 @@ async function show(id, target) {
   err.id = "wb-error";
   err.hidden = true;
   err.setAttribute("role", "alert");
+  const selection = $("#tool-selection");
+  selection.dispatchEvent(new Event("input", { bubbles: true }));
+  const paths = JSON.parse(selection.value || "[]");
   const v = {
+    paths,
+    path,
+    close,
     folder,
     file: dir === "true" ? "" : file,
     target,
@@ -167,8 +190,20 @@ function init() {
   document.addEventListener(
     "click",
     (e) => {
-      const btn = e.target.closest("#developer,#storage");
+      const btn = e.target.closest(
+        "#developer,#storage,#files-tool,#ai-tool,#queue-tool,#batch-rename",
+      );
       if (!btn) return;
+      const next = {
+        "files-tool": "files",
+        "ai-tool": "assistant",
+        "queue-tool": "queue",
+        "batch-rename": "rename",
+      }[btn.id];
+      if (next) {
+        show(next).catch(fail);
+        return;
+      }
       const ext = ctx().file.split(".").pop().toLowerCase();
       const id =
         btn.id === "storage"
@@ -197,6 +232,7 @@ function init() {
   }).observe($("nav"), { childList: true, subtree: true });
   const update = () => sample().catch(() => {});
   update();
+  monitor();
   setInterval(update, 60000);
 }
 init();

@@ -1,4 +1,4 @@
-mod console;
+pub(crate) mod console;
 mod disk;
 #[cfg(test)]
 mod tests;
@@ -68,7 +68,12 @@ impl Workbench {
                 text,
             } => {
                 let _lock = ops.writer.try_lock().map_err(|_| anyhow::anyhow!("Busy"))?;
-                write(local(&s, false)?, &digest, &text)
+                let result = write(local(&s, false)?, &digest, &text)?;
+                db.lock().unwrap().as_ref().unwrap().execute(
+                    "INSERT INTO journal(action,source,dest,state) VALUES('edit',?,'','OK')",
+                    [s],
+                )?;
+                Ok(result)
             }
             Hex { path: s, offset } => {
                 let mut f = File::open(local(&s, false)?)?;

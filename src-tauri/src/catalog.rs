@@ -16,6 +16,34 @@ pub fn database(root: &Path) -> Result<Connection> {
  CREATE TABLE IF NOT EXISTS tags(path TEXT PRIMARY KEY,object TEXT,labels TEXT);
  CREATE TABLE IF NOT EXISTS journal(id INTEGER PRIMARY KEY,action TEXT,source TEXT,dest TEXT,state TEXT);
  PRAGMA user_version=1;")?;
+    db.execute_batch("CREATE TABLE IF NOT EXISTS transfers(id INTEGER PRIMARY KEY AUTOINCREMENT, step TEXT NOT NULL, object TEXT NOT NULL, temp TEXT NOT NULL, temp_id TEXT DEFAULT '', error TEXT DEFAULT '',owner INTEGER DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS event_time(id INTEGER PRIMARY KEY, at TEXT);
+    CREATE TRIGGER IF NOT EXISTS timestamp_journal AFTER INSERT ON journal BEGIN INSERT OR REPLACE INTO event_time VALUES(new.id,datetime('now','localtime')); END;")?;
+    {
+        let mut stmt = db.prepare("SELECT DISTINCT owner FROM transfers WHERE owner!=0")?;
+        let owners = stmt
+            .query_map([], |r| r.get::<_, u32>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for pid in owners {
+            use windows::Win32::{
+                Foundation::{CloseHandle, ERROR_INVALID_PARAMETER},
+                System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+            };
+            // SAFETY: query-only process handle, closed on success. Leave inaccessible processes alone.
+            match unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) } {
+                Ok(h) => {
+                    let _ = unsafe { CloseHandle(h) };
+                }
+                Err(e) if e.code() == ERROR_INVALID_PARAMETER.to_hresult() => {
+                    db.execute(
+                        "UPDATE transfers SET owner=0,error='Interrupted' WHERE owner=?",
+                        [pid],
+                    )?;
+                }
+                _ => (),
+            }
+        }
+    }
     db.execute(
         "ATTACH DATABASE ? AS catalog",
         [string(&root.join("index.db"))?],

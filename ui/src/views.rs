@@ -326,7 +326,9 @@ pub fn Root() -> impl IntoView {
         view!{
         <span hidden id="tool-context" data-path=a.loc().path.clone() data-file=item.map(|e|e.path.clone()).unwrap_or_default()
           data-dir=item.is_some_and(|e|e.dir).to_string() data-en=a.prefs.en.to_string() data-private=a.prefs.private.to_string()
-          data-binary=a.prefs.binary.to_string() data-rev=a.pane().id.to_string()></span>
+          data-binary=a.prefs.binary.to_string() data-rev=a.pane().id.to_string() data-other=if a.prefs.split{a.panes[1-a.active].loc().path.clone()}else{String::new()} data-running=a.running.to_string()></span>
+        <button id="files-tool" title=a.tr("Файлові операції|File operations").to_owned()>{icon("files")}</button>
+        <button id="ai-tool" title="Viter AI" aria-label="Viter AI">"AI"</button>
         <button id="developer" title=dev.clone() aria-label=dev>{icon("file-code")}</button>
         <button id="storage" title=disk.clone() aria-label=disk>{icon("hard-drive")}</button>
         {bar(a,&["info"])}
@@ -346,11 +348,13 @@ pub fn Root() -> impl IntoView {
     <div class="grow"></div>
     {a.prefs.split.then(||btn(&format!("activate:{}",1-a.active),"split","F6",false))}
     {(p.loc().mode==1).then(||view!{<input aria-label="Zoom" data-option="zoom" type="range" min="40" max="160" value=a.prefs.zoom/>})}
-    {a.running.then(||commands(a,&["stop"]))}{bar(a,&["journal"])}{btn("shelf","inbox",&format!("{}  {}",a.tr("Полиця|Shelf"),a.shelf.len()),true)}}
+    {a.running.then(||commands(a,&["stop"]))}<button id="queue-tool" title=a.tr("Черга копіювання|Copy queue").to_owned()>{icon("copy")}{a.tr("Черга|Queue").to_owned()}</button>{bar(a,&["journal"])}{btn("shelf","inbox",&format!("{}  {}",a.tr("Полиця|Shelf"),a.shelf.len()),true)}}
     })}}</footer>
     </article>
     <input hidden id="tool-go" on:change=move |_|{let path=input("tool-go").value();if path.is_empty(){refresh()}else{go(&path)}}/>
     <dialog id="workbench"></dialog>
+    <input hidden id="tool-selection" on:input=move |_|{input("tool-selection").set_value(&read(|a|serde_json::to_string(&a.pane().chosen().iter().map(|e|&e.path).collect::<Vec<_>>()).unwrap()))}/>
+    <button hidden id="batch-rename"></button>
     <dialog id="dialog" on:cancel=move |e:web_sys::Event|{e.prevent_default();close_modal()}>
     {move||{track();read(dialog_content)}}
     </dialog>
@@ -367,7 +371,8 @@ fn plan_view(a: &App) -> AnyView {
             .enumerate()
             .any(|(i, s)| !a.excluded.contains(&i) && !s.error.is_empty());
     let verb = a.tr(match p.action.as_str() {
-        "move" | "undo" => "Перемістити|Move",
+        "move" => "Перемістити|Move",
+        "undo" => "Скасувати зміни|Undo changes",
         "copy" => "Копіювати|Copy",
         "rename" => "Перейменувати|Rename",
         "extract" => "Розпакувати|Extract",

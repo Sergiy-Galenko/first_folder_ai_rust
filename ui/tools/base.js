@@ -59,10 +59,11 @@ export const rpc = async (req) =>
     }),
   );
 export const run = (kind, opts = {}) => rpc({ Tool: { kind, ...opts } });
+export const flow = (op, opts = {}) => rpc({ Flow: { op, ...opts } });
 export function bridge(path = "") {
   const i = $("#tool-go");
   i.value = path;
-  i.dispatchEvent(new Event("change"));
+  i.dispatchEvent(new Event("change", { bubbles: true }));
 }
 export function table(head, rows) {
   const tbl = node(

@@ -120,6 +120,7 @@ pub struct Plan {
 }
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub enum Request {
+    Flow(serde_json::Value),
     Tool(Tool),
     Pdf(String, String, u32),
     Places,

@@ -14,6 +14,30 @@ fn s(p: &Path) -> String {
     string(p).unwrap()
 }
 #[test]
+fn proposals_are_checked_before_writing() {
+    let (d, db, o) = fixture();
+    let src = d.path().join("notes.md");
+    fs::write(&src, "hello").unwrap();
+    let entry = entry(&src).unwrap();
+    let call = |options| o.process(Request::Flow(options), &db);
+    let tag = json!({"op":"labels","labels":[[entry,"Work"]]});
+    call(tag.clone()).unwrap();
+    assert_eq!(
+        call(json!({"op":"entries","paths":[src]})).unwrap()[0]["tags"],
+        "Work"
+    );
+    fs::write(&src, "changed").unwrap();
+    assert!(call(tag).is_err());
+    let dest = d.path().join("result.txt");
+    let save = json!({"op":"export","dest":dest,"replacement":"Текст"});
+    call(save.clone()).unwrap();
+    assert!(call(save).is_err());
+    assert_eq!(fs::read_to_string(dest).unwrap(), "Текст");
+    assert!(
+        call(json!({"op":"export","dest":d.path().join("script.cmd"),"replacement":"no"})).is_err()
+    );
+}
+#[test]
 fn windows_names() {
     for name in [
         "con.txt",
@@ -39,6 +63,117 @@ fn windows_names() {
     ] {
         valid_name(name).unwrap()
     }
+}
+
+#[test]
+fn restartable_queue_and_undo() {
+    let (d, db, o) = fixture();
+    let src = d.path().join("big.bin");
+    let dest = d.path().join("out.bin");
+    fs::write(&src, vec![42u8; 4 << 20]).unwrap();
+    let p = o
+        .plan("copy".into(), vec![entry(&src).unwrap()], vec![s(&dest)])
+        .unwrap();
+    o.control(&db, "limit", 0, 1024).unwrap();
+    std::thread::scope(|scope| {
+        let task = scope.spawn(|| o.execute(&db, p.id, vec![]).unwrap());
+        for _ in 0..300 {
+            if o.control(&db, "queue", 0, 0).unwrap()["bytes"]
+                .as_u64()
+                .unwrap()
+                > 0
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10))
+        }
+        o.control(&db, "pause", 0, 0).unwrap();
+        let q = o.control(&db, "queue", 0, 0).unwrap();
+        o.control(&db, "stop", 0, 0).unwrap();
+        assert!(q["paused"].as_bool().unwrap() && q["bytes"].as_u64().unwrap() > 0);
+        assert!(!task.join().unwrap().steps[0].error.is_empty());
+    });
+    assert!(!dest.exists());
+    let fresh = Operations::default();
+    let q = fresh.control(&db, "queue", 0, 0).unwrap();
+    let id = q["jobs"][0][0].as_i64().unwrap();
+    let result = fresh.control(&db, "retry", id, 0).unwrap();
+    assert_eq!(result["steps"][0]["error"], "");
+    assert_eq!(
+        analysis::hash(&src).unwrap(),
+        analysis::hash(&dest).unwrap()
+    );
+    let undo = fresh.process(Request::Undo, &db).unwrap();
+    let done = fresh
+        .execute(&db, undo["id"].as_u64().unwrap() as u32, vec![])
+        .unwrap();
+    assert!(done.steps[0].error.is_empty());
+    assert!(!dest.exists() && src.exists() && d.path().join("Viter Undo/out.bin").exists());
+}
+#[test]
+fn split_join_links_regex() {
+    let (d, db, o) = fixture();
+    let src = d.path().join("тест-21.txt");
+    fs::write(&src, b"abcdefg").unwrap();
+    let e = entry(&src).unwrap();
+    let call = |v| o.process(Request::Flow(v), &db);
+    let rename=call(json!({"op":"rename","paths":[src],"pattern":"-(\\d+)","replacement":" $1","template":"{n:003} {name}.{ext}","start":2})).unwrap();
+    assert!(
+        rename["steps"][0]["dest"]
+            .as_str()
+            .unwrap()
+            .ends_with("002 тест 21.txt")
+    );
+    let dst = d.path().join("part");
+    assert_eq!(
+        call(json!({"op":"split","paths":[src],"dest":dst,"size":3,"version":[e.version]}))
+            .unwrap(),
+        3
+    );
+    let parts: Vec<_> = (1..=3)
+        .map(|i| entry(&d.path().join(format!("part.part{i:05}"))).unwrap())
+        .collect();
+    let out = d.path().join("joined");
+    let join = json!({"op":"join","paths":parts.iter().map(|p|&p.path).collect::<Vec<_>>(),"version":parts.iter().map(|p|&p.version).collect::<Vec<_>>(),"dest":out});
+    call(join.clone()).unwrap();
+    assert!(call(join).is_err());
+    assert_eq!(fs::read(out).unwrap(), b"abcdefg");
+    let link = d.path().join("hard");
+    call(json!({"op":"hard","paths":[src],"dest":link,"version":[e.version]})).unwrap();
+    assert_eq!(identity(&src).unwrap(), identity(&link).unwrap());
+}
+#[test]
+fn sync_and_rules() {
+    let (d, db, o) = fixture();
+    let a = d.path().join("left");
+    let b = d.path().join("right");
+    fs::create_dir_all(a.join("nested/sub")).unwrap();
+    fs::create_dir(&b).unwrap();
+    fs::write(a.join("nested/sub/only.txt"), "test").unwrap();
+    fs::write(b.join("photo.JPG"), "image").unwrap();
+    fs::write(a.join("same.txt"), "before").unwrap();
+    fs::write(b.join("same.txt"), "after").unwrap();
+    let r = o
+        .process(
+            Request::Flow(json!({"op":"sync","paths":[a],"dest":b,"both":true})),
+            &db,
+        )
+        .unwrap();
+    assert_eq!(r["conflicts"].as_array().unwrap().len(), 1);
+    o.execute(&db, r["plan"]["id"].as_u64().unwrap() as u32, vec![])
+        .unwrap();
+    assert!(a.join("photo.JPG").exists() && b.join("nested/sub/only.txt").exists());
+    assert_eq!(fs::read_to_string(b.join("same.txt")).unwrap(), "after");
+    let r = o
+        .process(
+            Request::Flow(
+                json!({"op":"rules","dest":b,"rule":[{"extensions":"jpg","folder":"Pictures"}]}),
+            ),
+            &db,
+        )
+        .unwrap();
+    assert_eq!(r.as_array().unwrap().len(), 1);
+    assert!(!b.join("Pictures").exists());
 }
 #[test]
 fn organize_and_restore() {

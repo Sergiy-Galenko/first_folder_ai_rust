@@ -173,15 +173,6 @@ pub fn guarded(p: &Path) -> Result<PathBuf> {
     Ok(p.to_path_buf())
 }
 
-pub fn copy_new(src: &Path, dst: &Path) -> Result<()> {
-    let (s, d) = (
-        HSTRING::from(src.as_os_str()),
-        HSTRING::from(dst.as_os_str()),
-    );
-    // SAFETY: both buffers are alive, failIfExists prevents clobbering.
-    unsafe { CopyFileW(&s, &d, true)? }
-    Ok(())
-}
 pub fn available(dir: &Path) -> Result<u64> {
     let p = HSTRING::from(dir.as_os_str());
     let mut n = 0;

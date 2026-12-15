@@ -1,3 +1,6 @@
+mod ai;
+mod flow;
+mod transfer;
 use crate::{analysis, archive, platform::*};
 use anyhow::{Context, Result, bail, ensure};
 use contracts::*;
@@ -16,6 +19,7 @@ use std::{
 type Db = Mutex<Option<Connection>>;
 #[derive(Default)]
 pub struct Operations {
+    meter: transfer::Meter,
     serial: AtomicU32,
     pending: Mutex<Option<Pending>>,
     undo: Mutex<Vec<(Step, String)>>,
@@ -97,28 +101,6 @@ fn temp_path(dst: &Path) -> PathBuf {
             .unwrap_or_default()
             .as_nanos()
     ))
-}
-fn copy(src: &Path, temp: &Path, stop: &AtomicBool) -> Result<()> {
-    let e = entry(src)?;
-    ensure!(e.local(), "Offline");
-    if e.dir {
-        fs::create_dir(temp)?;
-        for d in fs::read_dir(src)? {
-            ensure!(!stop.load(Ordering::Relaxed), "Stopped");
-            let child = d?;
-            let dst = temp.join(child.file_name());
-            guarded(&dst)?;
-            copy(&child.path(), &dst, stop)?
-        }
-    } else {
-        copy_new(src, temp)?;
-        ensure!(
-            analysis::hash(src)? == analysis::hash(temp)?,
-            "Hash mismatch"
-        );
-    }
-    ensure!(entry(src)?.version == e.version, "StalePlan");
-    Ok(())
 }
 fn journal(db: &Db, kind: &str, src: &str, dest: &str) -> Result<i64> {
     let guard = db.lock().unwrap();
@@ -269,7 +251,7 @@ impl Operations {
         if !case_only {
             ensure!(!exists(&dest)?, "AlreadyExists")
         }
-        if !parent.is_dir() && matches!(kind, "copy" | "move") {
+        if !parent.is_dir() && matches!(kind, "copy" | "move" | "undo") {
             let root = parent.parent().context("Root")?;
             ensure!(root.is_dir(), "Невідома папка • Missing folder");
             let id = journal(db, "mkdir", "", &string(parent)?)?;
@@ -304,12 +286,11 @@ impl Operations {
                     ..Default::default()
                 }));
             }
-            "copy" | "zip" | "extract" => {
+            "zip" | "extract" => {
                 ensure!(available(parent)? >= e.size.unwrap_or_default(), "DiskFull");
                 let temp = temp_path(&dest);
                 let id = journal(db, "stage", &e.path, &string(&temp)?)?;
                 match kind {
-                    "copy" => copy(src, &temp, &self.stop)?,
                     "zip" => {
                         for f in &pending.files {
                             validate(f, &pending.ids)?
@@ -329,16 +310,19 @@ impl Operations {
         Ok(None)
     }
     fn execute(&self, db: &Db, id: u32, skip: Vec<usize>) -> Result<Plan> {
-        let _lock = self
-            .writer
-            .try_lock()
-            .map_err(|_| anyhow::anyhow!("Busy"))?;
         let mut pending = self
             .pending
             .lock()
             .unwrap()
             .take_if(|p| p.plan.id == id)
             .context("StalePlan")?;
+        if pending.plan.action == "copy" {
+            return self.enqueue(db, pending, skip);
+        }
+        let _lock = self
+            .writer
+            .try_lock()
+            .map_err(|_| anyhow::anyhow!("Busy"))?;
         self.stop.store(false, Ordering::Relaxed);
         let mut result = Plan {
             id,
@@ -435,6 +419,7 @@ impl Operations {
     }
     pub fn process(&self, r: Request, db: &Db) -> Result<Value> {
         Ok(match r {
+            Request::Flow(options)=>self.flow(db,options)?,
             Request::Clipboard(v, b) => {
                 clipboard(Some((v, b)))?;
                 Value::Null
@@ -465,14 +450,14 @@ impl Operations {
             }
             Request::Progress => json!(self.progress.lock().unwrap().clone()),
             Request::Recovery => json!(db.lock().unwrap().as_ref().unwrap().query_row(
-                "SELECT count(*) FROM journal WHERE state LIKE '%Pending'",
+                "SELECT (SELECT count(*) FROM journal WHERE state LIKE '%Pending')+(SELECT count(*) FROM transfers WHERE owner=0)",
                 [],
                 |r| r.get::<_, i64>(0)
             )?),
             Request::Journal => {
                 let g = db.lock().unwrap();
                 let mut stmt = g.as_ref().unwrap().prepare(
-                    "SELECT action,source,dest,state FROM journal ORDER BY id DESC LIMIT 500",
+                    "SELECT coalesce(event_time.at||'  ','')||action,source,dest,state FROM journal LEFT JOIN event_time USING(id) ORDER BY id DESC LIMIT 500",
                 )?;
                 let list = stmt
                     .query_map([], |r| {

@@ -78,7 +78,7 @@ pub const COMMANDS: &[Command] = &[
     ("rename", "Перейменувати|Rename", "pencil", "F2"),
     (
         "undo",
-        "Повернути переміщення|Undo move",
+        "Скасувати останню операцію|Undo last operation",
         "history",
         "Ctrl+Z",
     ),
@@ -1341,6 +1341,12 @@ size:<2,5MB
             show(cmd, String::new())
         }
         "rename" => {
+            if chosen().len() > 1 {
+                el("batch-rename")
+                    .unchecked_into::<web_sys::HtmlElement>()
+                    .click();
+                return;
+            }
             if let Some(e) = current() {
                 show(
                     cmd,
