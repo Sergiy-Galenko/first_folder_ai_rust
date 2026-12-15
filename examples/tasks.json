@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "name": "Review tasks",
+  "view": "lines",
+  "keys": ["TODO", "FIXME", "REVIEW"]
+}

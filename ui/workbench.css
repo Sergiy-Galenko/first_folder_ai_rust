@@ -1,0 +1,353 @@
+#workbench[open] {
+  display: grid;
+  grid-template-columns: clamp(124px, 16vw, 185px) minmax(0, 1fr);
+  width: min(1140px, 95vw);
+  height: min(780px, 91vh);
+  font: inherit;
+  overflow: hidden;
+  background: var(--canvas);
+}
+#workbench button {
+  text-align: left;
+}
+#workbench .wb-rail {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 14px 10px;
+  background: var(--sidebar);
+  border-right: 1px solid var(--divider);
+  overflow: auto;
+}
+.wb-rail small {
+  margin: 12px 10px 5px;
+  color: var(--muted);
+  font-weight: 600;
+}
+.wb-rail button {
+  justify-content: flex-start;
+  padding: 0 10px;
+}
+.wb-main,
+.wb-stack,
+.wb-detail,
+.wb-files {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+}
+.wb-main {
+  padding: 0 22px 18px;
+  gap: 16px;
+}
+.wb-main > .wb-stack {
+  flex: 1;
+}
+.wb-stack > * {
+  flex-shrink: 0;
+}
+.wb-head,
+.wb-row,
+.wb-warning {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.wb-head {
+  min-height: 60px;
+  border-bottom: 1px solid var(--divider);
+  flex-wrap: nowrap;
+  gap: 14px;
+}
+.wb-head strong {
+  font-size: 18px;
+}
+.wb-head .wb-close {
+  font-size: 22px;
+}
+.wb-path,
+.wb-files button,
+.wb-link,
+.wb-tile strong {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.wb-path,
+.wb-hint,
+.wb-stat small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.wb-path {
+  flex: 1;
+  direction: rtl;
+  text-align: left;
+}
+.wb-row button:not(.primary):not(.on),
+.wb-head button:hover,
+.wb-tree button {
+  background: var(--hover);
+}
+.wb-row button:not(.primary):hover {
+  color: var(--accent);
+}
+#workbench .wb-input,
+.wb-edit {
+  font:
+    14px/1.6 Consolas,
+    monospace;
+  background: var(--inspector);
+  border: 1px solid var(--divider);
+  border-radius: 8px;
+  color: inherit;
+  padding: 6px 10px;
+  min-width: 0;
+}
+.wb-input {
+  flex: 1;
+}
+.wb-input[type="number"] {
+  max-width: 100px;
+}
+.wb-edit,
+.wb-stack > .wb-code,
+.wb-split {
+  flex: 1;
+  min-height: 120px;
+}
+.wb-edit {
+  resize: none;
+  tab-size: 4;
+  white-space: pre;
+  overflow: auto;
+}
+#workbench .wb-code {
+  background: var(--inspector);
+  font:
+    13px/1.6 Consolas,
+    monospace;
+  border-radius: 10px;
+  min-height: 100px;
+  white-space: pre;
+  overflow: auto;
+}
+.wb-code span {
+  display: block;
+}
+.wb-split {
+  display: grid;
+  grid-template-columns: minmax(125px, 30%) minmax(0, 1fr);
+  gap: 12px;
+}
+.wb-files {
+  gap: 2px;
+}
+.wb-files button {
+  display: block;
+  text-overflow: ellipsis;
+}
+.wb-files b {
+  margin-right: 8px;
+}
+.wb-files button:hover,
+.wb-link:hover {
+  color: var(--accent);
+}
+#workbench .plus,
+.item[data-state="add"] .filename {
+  color: var(--success);
+}
+#workbench .minus,
+.item[data-state="del"] .filename,
+.wb-error {
+  color: var(--danger);
+}
+#workbench .hunk,
+.item[data-state="mod"] .filename {
+  color: var(--accent);
+}
+.wb-tile small {
+  color: white;
+  font-size: 12px;
+}
+.wb-card > .wb-row + .wb-row {
+  margin-top: 12px;
+}
+.wb-card .wb-stat {
+  background: var(--canvas);
+}
+.wb-stat strong {
+  overflow-wrap: anywhere;
+}
+.item[data-git]::before {
+  content: attr(data-git);
+  font:
+    bold 10px Consolas,
+    monospace;
+  color: var(--accent);
+  margin-right: 2px;
+}
+.item[data-state="add"]::before {
+  color: var(--success);
+}
+.item[data-state="del"]::before {
+  color: var(--danger);
+}
+.wb-error {
+  overflow-wrap: anywhere;
+  max-height: 100px;
+  overflow: auto;
+  flex: none;
+}
+.wb-tree,
+.wb-scroll {
+  user-select: text;
+  overflow: auto;
+}
+.wb-tree {
+  font:
+    14px/1.8 Consolas,
+    monospace;
+  overflow-wrap: anywhere;
+}
+.wb-tree details,
+.wb-leaf {
+  padding-left: 18px;
+  border-left: 1px solid var(--divider);
+}
+.wb-tree summary {
+  cursor: pointer;
+}
+.wb-scroll {
+  max-height: 54vh;
+}
+.wb-table {
+  border-collapse: collapse;
+  font-size: 13px;
+  width: 100%;
+  text-align: left;
+}
+.wb-table :is(td, th) {
+  padding: 6px 9px;
+  max-width: 38vw;
+  white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-bottom: 1px solid var(--divider);
+}
+.wb-table th {
+  position: sticky;
+  top: 0;
+  background: var(--inspector);
+  color: var(--muted);
+  z-index: 1;
+}
+.wb-table tr:hover {
+  background: var(--hover);
+}
+.wb-link {
+  display: block;
+  width: 100%;
+  direction: rtl;
+}
+.wb-stat,
+.wb-card {
+  background: var(--inspector);
+  border: 1px solid var(--divider);
+  border-radius: 12px;
+  padding: 12px 15px;
+  min-width: 0;
+}
+.wb-stat {
+  flex: 1;
+  display: grid;
+  gap: 2px;
+}
+.wb-stat strong {
+  font-size: clamp(14px, 1.5vw, 21px);
+}
+.wb-map {
+  position: relative;
+  width: 100%;
+  height: clamp(220px, 41vh, 420px);
+  overflow: hidden;
+  border-radius: 12px;
+}
+#workbench .wb-tile {
+  position: absolute;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  padding: 0;
+  border: 1px solid var(--canvas);
+  color: white;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 3px;
+  border-radius: 6px;
+}
+.wb-tile strong {
+  max-width: 90%;
+}
+.wb-tile:hover {
+  filter: brightness(1.15);
+}
+.wb-meter {
+  margin-top: 10px;
+  height: 6px;
+  background: var(--divider);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.wb-fill {
+  height: 100%;
+  background: var(--accent);
+}
+.wb-chart {
+  width: 100%;
+  height: 100px;
+  display: block;
+}
+.wb-warning {
+  position: fixed;
+  right: 22px;
+  bottom: 44px;
+  background: var(--elevated);
+  color: var(--danger);
+  border: 1px solid var(--divider);
+  box-shadow: 0 8px 22px #0002;
+  z-index: 999;
+  padding: 8px 14px;
+  border-radius: 12px;
+}
+@media (max-width: 800px) {
+  .wb-main {
+    padding: 0 10px 10px;
+  }
+  .wb-stat,
+  .wb-card {
+    padding: 7px;
+  }
+  .wb-rail button {
+    padding: 0 4px;
+  }
+  .wb-head {
+    gap: 6px;
+  }
+  .wb-split {
+    display: flex;
+    flex-direction: column;
+  }
+  .wb-files {
+    max-height: 34%;
+  }
+}

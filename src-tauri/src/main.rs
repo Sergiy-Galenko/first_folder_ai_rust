@@ -8,6 +8,7 @@ mod preview;
 #[cfg(feature = "render-tests")]
 mod render_tests;
 mod search;
+mod tools;
 use anyhow::{Result, ensure};
 use contracts::*;
 use rusqlite::{OptionalExtension, params};
@@ -19,6 +20,7 @@ use std::sync::{
 use tauri::Manager;
 #[derive(Default)]
 struct State {
+    tools: tools::Workbench,
     db: Mutex<Option<rusqlite::Connection>>,
     latest: [AtomicU32; 2],
     lists: [Mutex<Listing>; 2],
@@ -45,6 +47,7 @@ fn handle(app: tauri::AppHandle, r: Request) -> Result<Value> {
     let state = app.state::<State>();
     let db = || state.db.lock().unwrap();
     Ok(match r {
+        Request::Tool(command) => state.tools.execute(command, &state.db, &state.ops)?,
         Request::Places => json!(
             fixture()
                 .map(|p| vec![("download".to_owned(), p.join("Files").display().to_string())])

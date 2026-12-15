@@ -35,4 +35,11 @@ with zipfile.ZipFile(files/"Алгоритми.docx", "w", zipfile.ZIP_DEFLATED)
     <w:p><w:r><w:t>2. Відкидаємо половину, де значення бути не може.</w:t></w:r></w:p>
     <w:p><w:r><w:t>3. Повторюємо пошук, поки не знайдемо елемент або список не стане порожнім.</w:t></w:r></w:p>
     </w:body></w:document>""")
+import sqlite3, subprocess, shutil
+(files/"Палітра.json").write_text('{"theme":"Viter","colors":["blue","purple"],"settings":{"compact":true}}',encoding="utf-8")
+with sqlite3.connect(files/"Бібліотека.sqlite") as db:
+    db.executescript("CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT); INSERT INTO books(title) VALUES ('Лісова пісня'),('Кобзар');")
+if shutil.which("git"):
+    subprocess.run(["git","init","-q",str(root)],check=True)
+    subprocess.run(["git","-C",str(root),"add","--","Files/Вітер.txt"],check=True)
 print(root)

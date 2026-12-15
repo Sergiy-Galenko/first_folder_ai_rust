@@ -319,7 +319,18 @@ pub fn Root() -> impl IntoView {
     <header>{move||{track();read(tabs)}}</header>
     <nav>{move||{track();read(|a|view!{{(!a.prefs.side).then(||bar(a,&["side"]))}{bar(a,&["back","forward","up"])}<div class="crumbs">{crumbs(a)}</div>})}}
     <div class="search">{icon("search")}<input id="search" autocomplete="off" aria-label="Search" placeholder=move||{track();read(|a|a.tr("Пошук   Ctrl+F|Search   Ctrl+F").to_owned())} on:input=move |_|search_input()/></div>
-    {move||{track();read(|a|bar(a,&["info"]))}}</nav>
+    {move||{track();read(|a|{
+        let dev=a.tr("Інструменти розробника|Developer tools").to_owned();
+        let disk=a.tr("Аналіз диска|Disk analysis").to_owned();
+        let item=a.pane().current();
+        view!{
+        <span hidden id="tool-context" data-path=a.loc().path.clone() data-file=item.map(|e|e.path.clone()).unwrap_or_default()
+          data-dir=item.is_some_and(|e|e.dir).to_string() data-en=a.prefs.en.to_string() data-private=a.prefs.private.to_string()
+          data-binary=a.prefs.binary.to_string() data-rev=a.pane().id.to_string()></span>
+        <button id="developer" title=dev.clone() aria-label=dev>{icon("file-code")}</button>
+        <button id="storage" title=disk.clone() aria-label=disk>{icon("hard-drive")}</button>
+        {bar(a,&["info"])}
+    }})}}</nav>
     {move||{track();read(searchbar)}}
     <div class="area"><div class="center">
     <div class="heading">{move||{track();read(heading)}}</div>
@@ -338,6 +349,8 @@ pub fn Root() -> impl IntoView {
     {a.running.then(||commands(a,&["stop"]))}{bar(a,&["journal"])}{btn("shelf","inbox",&format!("{}  {}",a.tr("Полиця|Shelf"),a.shelf.len()),true)}}
     })}}</footer>
     </article>
+    <input hidden id="tool-go" on:change=move |_|{let path=input("tool-go").value();if path.is_empty(){refresh()}else{go(&path)}}/>
+    <dialog id="workbench"></dialog>
     <dialog id="dialog" on:cancel=move |e:web_sys::Event|{e.prevent_default();close_modal()}>
     {move||{track();read(dialog_content)}}
     </dialog>

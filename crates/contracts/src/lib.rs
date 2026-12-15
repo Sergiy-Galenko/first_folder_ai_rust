@@ -1,4 +1,54 @@
 use serde::{Deserialize, Serialize};
+#[derive(Clone, Serialize, Deserialize, Debug)]
+#[serde(tag = "kind")]
+pub enum Tool {
+    Git {
+        path: String,
+    },
+    Diff {
+        path: String,
+        staged: bool,
+    },
+    Code {
+        path: String,
+    },
+    Text {
+        path: String,
+    },
+    Write {
+        path: String,
+        digest: String,
+        text: String,
+    },
+    Hex {
+        path: String,
+        offset: u64,
+    },
+    Sqlite {
+        path: String,
+        table: String,
+        offset: u32,
+    },
+    ConsoleStart {
+        path: String,
+    },
+    ConsoleInput {
+        line: String,
+    },
+    ConsolePoll,
+    ConsoleStop,
+    Scan {
+        path: String,
+        duplicates: bool,
+        days: u32,
+    },
+    ScanProgress,
+    ScanStop,
+    History {
+        private: bool,
+    },
+    Smart,
+}
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 pub struct Entry {
     pub path: String,
@@ -70,6 +120,7 @@ pub struct Plan {
 }
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub enum Request {
+    Tool(Tool),
     Pdf(String, String, u32),
     Places,
     DriveSpace,

@@ -20,7 +20,7 @@ pub struct Operations {
     pending: Mutex<Option<Pending>>,
     undo: Mutex<Vec<(Step, String)>>,
     progress: Mutex<String>,
-    writer: Mutex<()>,
+    pub(crate) writer: Mutex<()>,
     stop: AtomicBool,
 }
 struct Pending {

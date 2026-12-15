@@ -176,7 +176,7 @@ pub fn parent(s: &str) -> String {
         dir.into()
     }
 }
-fn go(path: &str) {
+pub fn go(path: &str) {
     let l = read(|a| {
         let (mode, sort, rev) =
             a.folders
