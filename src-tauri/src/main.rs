@@ -9,6 +9,7 @@ mod preview;
 mod render_tests;
 mod search;
 mod tools;
+mod tuning;
 use anyhow::{Result, ensure};
 use contracts::*;
 use rusqlite::{OptionalExtension, params};
@@ -26,12 +27,20 @@ struct State {
     lists: [Mutex<Listing>; 2],
     watch: [Mutex<Option<platform::Watch>>; 2],
     ops: operations::Operations,
-    decoder: Mutex<()>,
+    tuning: Tuning,
+    decoders: Vec<Mutex<()>>,
 }
-const PAGE: usize = 1024;
-fn page(l: &Listing, offset: usize) -> Listing {
+impl State {
+    fn decoder(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.decoders
+            .iter()
+            .find_map(|slot| slot.try_lock().ok())
+            .unwrap_or_else(|| self.decoders[0].lock().unwrap_or_else(|e| e.into_inner()))
+    }
+}
+fn page(l: &Listing, offset: usize, limit: usize) -> Listing {
     Listing {
-        items: l.items.iter().skip(offset).take(PAGE).cloned().collect(),
+        items: l.items.iter().skip(offset).take(limit).cloned().collect(),
         total: l.total,
         omitted: l.omitted,
         filters: l.filters.clone(),
@@ -48,11 +57,13 @@ fn handle(app: tauri::AppHandle, r: Request) -> Result<Value> {
     let db = || state.db.lock().unwrap();
     Ok(match r {
         Request::Tool(command) => state.tools.execute(command, &state.db, &state.ops)?,
-        Request::Places => json!(
-            fixture()
+        Request::Startup => json!(Startup {
+            tuning: state.tuning,
+            saved: tuning::saved(db().as_ref().unwrap())?,
+            places: fixture()
                 .map(|p| vec![("download".to_owned(), p.join("Files").display().to_string())])
                 .unwrap_or_else(platform::places)
-        ),
+        }),
         Request::DriveSpace => json!(
             platform::drives()
                 .map(|root| {
@@ -80,11 +91,11 @@ fn handle(app: tauri::AppHandle, r: Request) -> Result<Value> {
             Value::Null
         }
         Request::Pdf(s, v, i) => {
-            let _guard = state.decoder.lock().unwrap();
+            let _guard = state.decoder();
             json!(preview::pdf(&s, &v, i)?)
         }
         Request::Preview(s, v, b) => {
-            let _guard = state.decoder.lock().unwrap();
+            let _guard = state.decoder();
             json!(preview::preview(&s, &v, b)?)
         }
         Request::Changed(i) => {
@@ -109,7 +120,7 @@ fn handle(app: tauri::AppHandle, r: Request) -> Result<Value> {
             let result = catalog::list(db().as_ref().unwrap(), q, latest)?;
             ensure!(latest.load(Ordering::Relaxed) == result.id, "Cancelled");
             *state.watch[i].lock().unwrap() = watch;
-            let first = page(&result, 0);
+            let first = page(&result, 0, state.tuning.page_size.min(512));
             *state.lists[i].lock().unwrap() = result;
             json!(first)
         }
@@ -117,7 +128,7 @@ fn handle(app: tauri::AppHandle, r: Request) -> Result<Value> {
             ensure!(i < 2, "Pane");
             let l = state.lists[i as usize].lock().unwrap();
             ensure!(l.id == id, "Cancelled");
-            json!(page(&l, start))
+            json!(page(&l, start, state.tuning.page_size))
         }
         Request::Load(k) => json!(
             db().as_ref()
@@ -196,18 +207,34 @@ fn fixture() -> Option<std::path::PathBuf> {
 fn main() {
     tauri::Builder::default()
         .setup(|app| {
-            let state = State::default();
+            let w = app.get_webview_window("main").unwrap();
+            let monitor = w
+                .current_monitor()
+                .ok()
+                .flatten()
+                .or_else(|| w.primary_monitor().ok().flatten());
+            let tuning = tuning::detect(monitor.as_ref());
+            let state = State {
+                tuning,
+                decoders: (0..tuning.workers).map(|_| Mutex::new(())).collect(),
+                ..Default::default()
+            };
             let root = fixture()
                 .map(|p| p.join("profile"))
                 .unwrap_or(app.path().app_local_data_dir()?);
-            *state.db.lock().unwrap() = Some(catalog::database(&root)?);
+            let db = catalog::database(&root)?;
+            tuning::configure(&db, &tuning)?;
+            *state.db.lock().unwrap() = Some(db);
             app.manage(state);
-            let w = app.get_webview_window("main").unwrap();
-            if let Some(m) = w.current_monitor()? {
+            if let Some(m) = monitor {
                 let size = m.work_area().size.to_logical::<f64>(m.scale_factor());
                 w.set_size(tauri::LogicalSize::new(
-                    1440f64.min(size.width - 24.),
-                    900f64.min(size.height - 52.),
+                    (size.width * 0.91)
+                        .clamp(600., 1680.)
+                        .min((size.width - 24.).max(600.)),
+                    (size.height * 0.92)
+                        .clamp(420., 1080.)
+                        .min((size.height - 36.).max(420.)),
                 ))?;
                 w.center()?;
             }

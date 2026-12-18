@@ -613,6 +613,6 @@ fn stress_directory() {
     println!("100k native list {:?}", start.elapsed());
     assert_eq!(rows.total, 100000);
     assert_eq!(rows.items[99999].name, "report 99999.txt");
-    assert_eq!(crate::page(&rows, 0).items.len(), 1024);
-    assert_eq!(crate::page(&rows, 99328).items.len(), 672);
+    assert_eq!(crate::page(&rows, 0, 1024).items.len(), 1024);
+    assert_eq!(crate::page(&rows, 99328, 1024).items.len(), 672);
 }

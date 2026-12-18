@@ -247,7 +247,7 @@ pub fn search_input() {
         let l = p.loc_mut();
         l.text = s;
         l.scroll = 0;
-        a.timer = Some(Timeout::new(135, || {
+        a.timer = Some(Timeout::new(a.tuning.search_ms, || {
             edit(|a| a.timer = None);
             refresh();
             focus("search")

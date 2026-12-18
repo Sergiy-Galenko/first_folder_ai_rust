@@ -134,6 +134,16 @@ pub fn persist() {
 }
 pub fn settings(a: &App) -> AnyView {
     let p = &a.prefs;
+    let hw = a.tuning;
+    let mode = a.tr(match hw.mode {
+        PowerMode::Economy => "Економний|Economy",
+        PowerMode::Balanced => "Збалансований|Balanced",
+        PowerMode::Fast => "Продуктивний|Performance",
+    });
+    let ram = hw
+        .memory_mib
+        .map(|n| format!("{:.1} GiB", n as f64 / 1024.))
+        .unwrap_or_else(|| "—".into());
     let switch = |key: &str, label: &str, on: bool| view! {<button class="option" data-act=format!("opt:{key}")>{a.tr(label).to_string()}<span class:on=on></span></button>};
     let slider = |k: &'static str, l: &str, v: i32, min: i32, max: i32, step: i32| view! {<label>{a.tr(l).to_owned()}<input type="range" data-option=k min=min max=max step=step value=v/></label>};
     view!{
@@ -143,6 +153,12 @@ pub fn settings(a: &App) -> AnyView {
  if let Ok(list)=document().query_selector_all("section.settings button,section.settings label"){for i in 0..list.length(){let node=list.item(i).unwrap().unchecked_into::<web_sys::HtmlElement>();node.set_hidden(!node.text_content().unwrap_or_default().to_lowercase().contains(&s))}}
  }/>
  <div class="group">{["Мінімальний|Minimal","Розробка|Development","Фото|Photo","Документи|Documents"].iter().enumerate().map(|(i,s)|btn(&format!("profile:{i}"),"",a.tr(s),true)).collect_view()}</div>
+ <details class="auto-tuning">
+ <summary>{a.tr("Автоналаштування ПК|Automatic PC tuning").to_owned()}<strong>{mode.to_owned()}</strong></summary>
+ <div>{format!("CPU × {}  ·  RAM {}  ·  DPI {}%",hw.threads,ram,hw.scale_percent)}</div>
+ <div>{format!("{} {} MiB · {} {}",a.tr("Кеш мініатюр|Thumbnail cache"),hw.cache_mib,a.tr("Декодерів|Decoders"),hw.workers)}</div>
+ <div>{a.tr("Режим визначається під час запуску за ресурсами ПК та живленням.|Selected at startup using available resources and power status.").to_owned()}</div>
+ </details>
  <h4>{a.tr("Оформлення|Appearance").to_owned()}</h4>
  <div class="group">{["Система|System","День|Day","Ніч|Night","Графіт|Graphite","Папір|Paper"].iter().enumerate().map(|(i,s)|toggle(&format!("theme:{i}"),"",a.tr(s),p.theme==i as u8,true)).collect_view()}</div>
  <div class="group">{["#377bea","#9971ef","#119a80","#e05078","#db8221"].iter().enumerate().map(|(i,c)|view!{<button aria-label=format!("Accent {}",i+1) class="swatch" style:background=*c data-act=format!("accent:{i}")>{if p.accent==i as u8{"✓"}else{""}}</button>}).collect_view()}</div>

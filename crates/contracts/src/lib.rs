@@ -1,4 +1,39 @@
 use serde::{Deserialize, Serialize};
+#[derive(Clone, Copy, Serialize, Deserialize, Debug, Default, PartialEq, Eq)]
+pub enum PowerMode {
+    Economy,
+    #[default]
+    Balanced,
+    Fast,
+}
+
+/// Session-only settings. Never saved in the user's appearance or workspace profile.
+#[derive(Clone, Copy, Serialize, Deserialize, Debug, Default)]
+pub struct Tuning {
+    pub mode: PowerMode,
+    pub threads: usize,
+    pub memory_mib: Option<u64>,
+    pub free_mib: Option<u64>,
+    pub on_battery: bool,
+    pub saver: bool,
+    pub scale_percent: u32,
+    pub preview_px: u32,
+    pub thumbnail_px: u32,
+    pub workers: usize,
+    pub cache_mib: usize,
+    pub cache_entries: usize,
+    pub page_size: usize,
+    pub search_ms: u32,
+    pub preview_ms: u32,
+    pub watch_ms: u32,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Startup {
+    pub tuning: Tuning,
+    pub places: Vec<(String, String)>,
+    pub saved: std::collections::BTreeMap<String, String>,
+}
 #[derive(Clone, Serialize, Deserialize, Debug)]
 #[serde(tag = "kind")]
 pub enum Tool {
@@ -123,7 +158,7 @@ pub enum Request {
     Flow(serde_json::Value),
     Tool(Tool),
     Pdf(String, String, u32),
-    Places,
+    Startup,
     DriveSpace,
     Changed(u8),
     List(Query),

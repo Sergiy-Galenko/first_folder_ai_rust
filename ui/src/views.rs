@@ -234,10 +234,14 @@ fn rows(a: &App, i: usize) -> AnyView {
     let len = p.rows.len() as i32;
     let end = (first + ((p.height / h) + 6) * cols).min(len);
     let mut pending = Vec::new();
+    let mut visible = HashSet::new();
     let entries=(first..end).map(|idx|{
  let e=&p.rows[idx as usize];let selected=l.selected.contains(&e.path);
  let key=format!("{}{}",e.path,e.version);
- if a.prefs.thumbs&&matches!(l.mode,1|3)&&e.kind()=="image"&&e.local()&&!a.thumbs.contains_key(&key)&&!a.loading.contains(&key)&&pending.len()<4{pending.push(e.clone())}
+ if a.prefs.thumbs&&matches!(l.mode,1|3)&&e.kind()=="image"&&e.local(){
+    if !a.thumbs.contains_key(&key)&&!a.loading.contains(&key)&&pending.len()<a.tuning.workers{pending.push(e.clone())}
+    visible.insert(key);
+ }
  let cut=a.cut.contains(&e.path);
  let name=&e.name;let (base,ext)=if !e.dir&&name.rfind('.').is_some_and(|x|x>0){name.split_at(name.rfind('.').unwrap())}else{(name.as_str(),"")};
  view!{<div class="item" id=format!("r{i}-{idx}") data-row=idx data-pane=i role="option" aria-selected=selected.to_string() class:selected=selected class:cut=cut class:cursor=l.cursor==e.path title=e.path.clone()>
@@ -248,35 +252,52 @@ fn rows(a: &App, i: usize) -> AnyView {
  {(l.mode==0).then(||view!{<span class="date">{e.modified.clone()}</span><span class="type">{if e.dir{a.tr("Папка|Folder").to_string()}else{e.ext.to_uppercase()}}</span><span class="size">{a.bytes(e.size)}</span><span class="tags">{e.tags.clone()}</span>})}
  </div>}
  }).collect_view();
-    if !pending.is_empty() {
-        later(move || thumbnails(i, pending))
+    if !pending.is_empty() || a.visible_thumbs[i] != visible {
+        let revision = p.id;
+        later(move || thumbnails(i, revision, visible, pending))
     }
     view!{<div class="sheet" style=format!("height:{}px;--cols:{cols};--unit:{h}px",((len+cols-1)/cols)*h)><div class="slice" style:top=format!("{}px",first/cols*h)>{entries}</div></div>}.into_any()
 }
-fn thumbnails(i: usize, items: Vec<Entry>) {
+fn thumbnails(i: usize, revision: u32, visible: HashSet<String>, items: Vec<Entry>) {
+    if read(|a| a.panes[i].id != revision) {
+        return;
+    }
+    edit(|a| a.visible_thumbs[i] = visible);
     for e in items {
         let key = format!("{}{}", e.path, e.version);
         if !edit(|a| {
-            a.loading.len() < 4 && !a.thumbs.contains_key(&key) && a.loading.insert(key.clone())
+            a.loading.len() < a.tuning.workers
+                && !a.thumbs.contains_key(&key)
+                && a.loading.insert(key.clone())
         }) {
             continue;
         }
         spawn_local(async move {
-            let result = call::<(String, String)>(Request::Preview(e.path, e.version, 180)).await;
+            let bound = read(|a| a.tuning.thumbnail_px);
+            let result = call::<(String, String)>(Request::Preview(e.path, e.version, bound)).await;
             edit(|a| {
                 a.loading.remove(&key);
-                if a.thumbs.len() > 300 {
-                    a.thumbs.clear()
-                }
-                if let Ok((src, _)) = result
-                    && !src.is_empty()
-                {
-                    a.thumbs.insert(key, src);
-                } else {
-                    a.thumbs.insert(key, String::new());
+                let src = result.map(|(src, _)| src).unwrap_or_default();
+                a.thumb_bytes += src.len();
+                a.thumb_order.push_back(key.clone());
+                a.thumbs.insert(key, src);
+                // A visible thumbnail must not evict another visible one and trigger a reload loop.
+                for _ in 0..a.thumb_order.len() {
+                    if a.thumbs.len() <= a.tuning.cache_entries
+                        && a.thumb_bytes <= a.tuning.cache_mib << 20
+                    {
+                        break;
+                    }
+                    let oldest = a.thumb_order.pop_front().unwrap();
+                    if a.visible_thumbs[0].contains(&oldest)
+                        || (a.prefs.split && a.visible_thumbs[1].contains(&oldest))
+                    {
+                        a.thumb_order.push_back(oldest);
+                    } else if let Some(data) = a.thumbs.remove(&oldest) {
+                        a.thumb_bytes -= data.len();
+                    }
                 }
             });
-            let _ = i;
             SCROLL.with(|s| s.update(|x| *x += 1));
         })
     }

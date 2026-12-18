@@ -1232,6 +1232,15 @@ kbd {
   border: none;
   border-top: 1px solid var(--divider);
 }
+.auto-tuning {
+  background:var(--inspector);
+  border:1px solid var(--divider);
+  border-radius:10px;
+  padding:8px 12px;
+}
+.auto-tuning summary {cursor:pointer;font-size:13px;color:var(--text);margin:0}
+.auto-tuning strong {color:var(--accent);margin-left:12px}
+.auto-tuning div {font-size:12px;color:var(--muted);margin:6px 0}
 .settings [hidden] {
   display: none;
 }

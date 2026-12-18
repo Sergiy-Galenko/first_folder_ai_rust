@@ -152,6 +152,7 @@ impl Pane {
 }
 #[derive(Default)]
 struct App {
+    tuning: Tuning,
     prefs: Prefs,
     panes: [Pane; 2],
     active: usize,
@@ -187,6 +188,9 @@ struct App {
     serial: u32,
     previous: Prefs,
     thumbs: BTreeMap<String, String>,
+    thumb_order: std::collections::VecDeque<String>,
+    thumb_bytes: usize,
+    visible_thumbs: [HashSet<String>; 2],
     loading: HashSet<String>,
     typing: String,
     last: f64,
@@ -490,7 +494,8 @@ fn fetch_preview() {
     draw();
     if let Some(e) = item.filter(|x| !x.dir && x.local()) {
         edit(|a| {
-            a.preview_timer = Some(Timeout::new(100, move || {
+            let bound = a.tuning.preview_px;
+            a.preview_timer = Some(Timeout::new(a.tuning.preview_ms, move || {
                 spawn_local(async move {
                     let mime = match e.ext.as_str() {
                         "mp3" => "audio/mpeg",
@@ -515,7 +520,7 @@ fn fetch_preview() {
                             Err(err) => (String::new(), err.as_string().unwrap_or_default()),
                         }
                     } else {
-                        call(Request::Preview(e.path, e.version, 1500))
+                        call(Request::Preview(e.path, e.version, bound))
                             .await
                             .unwrap_or_else(|s| (String::new(), s))
                     };
@@ -545,22 +550,30 @@ fn main() {
     }));
     leptos::mount::mount_to_body(Root);
     spawn_local(async {
+        let Startup {
+            tuning,
+            places,
+            saved,
+        } = match call::<Startup>(Request::Startup).await {
+            Ok(v) => v,
+            Err(e) => {
+                error(e);
+                return;
+            }
+        };
         macro_rules! get {
             ($k:expr,$t:ty) => {
-                serde_json::from_str::<$t>(
-                    &call::<String>(Request::Load($k.into()))
-                        .await
-                        .unwrap_or_default(),
-                )
-                .unwrap_or_default()
+                serde_json::from_str::<$t>(saved.get($k).map(String::as_str).unwrap_or_default())
+                    .unwrap_or_default()
             };
         }
         let mut prefs = get!("settings", Prefs);
-        if window()
-            .inner_width()
-            .ok()
-            .and_then(|v| v.as_f64())
-            .is_some_and(|w| w < 1280.)
+        if !saved.contains_key("settings")
+            && window()
+                .inner_width()
+                .ok()
+                .and_then(|v| v.as_f64())
+                .is_some_and(|w| w < 1280.)
         {
             prefs.info = false
         }
@@ -571,14 +584,8 @@ fn main() {
         let recent = get!("@recent", Vec<String>);
         let smart = get!("smart",BTreeMap<String,Location>);
         let folder_options = get!("folders",BTreeMap<String,(u8,u8,bool)>);
-        let places = match call::<Vec<(String, String)>>(Request::Places).await {
-            Ok(v) => v,
-            Err(e) => {
-                error(e);
-                return;
-            }
-        };
         change(|a| {
+            a.tuning = tuning;
             a.folders = folder_options;
             a.places = places;
             a.prefs = prefs;
@@ -622,7 +629,7 @@ fn main() {
         });
         drops(&cb);
         cb.forget();
-        gloo_timers::callback::Interval::new(1800, || {
+        gloo_timers::callback::Interval::new(tuning.watch_ms, || {
             if read(|a| a.running) {
                 run(Request::Progress, |s: String| {
                     change(|a| {

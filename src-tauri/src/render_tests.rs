@@ -11,6 +11,12 @@ pub fn start(w: tauri::WebviewWindow) {
         thread::sleep(Duration::from_secs(2));
         for (name, width, height, script) in [
             (
+                "tuning",
+                1280,
+                800,
+                "document.querySelector('[data-act=settings]')?.click();document.querySelector('.auto-tuning summary')?.click()",
+            ),
+            (
                 "list",
                 1440,
                 900,
@@ -138,6 +144,10 @@ pub fn start(w: tauri::WebviewWindow) {
             ),
         ] {
             w.set_size(tauri::LogicalSize::new(width, height)).unwrap();
+            if name == "list" {
+                w.eval("document.querySelector('[data-act=cancel]')?.click()")
+                    .unwrap();
+            }
             for part in script.split_inclusive("click();") {
                 w.eval(format!("(()=>{{{part}}})()")).unwrap();
                 thread::sleep(Duration::from_millis(140));
