@@ -26,6 +26,12 @@ pub const COMMANDS: &[Command] = &[
         "",
     ),
     ("open", "Відкрити|Open", "external-link", "Enter"),
+    (
+        "openwith",
+        "Відкрити за допомогою…|Open with…",
+        "layout-grid",
+        "",
+    ),
     ("quick", "Швидкий перегляд|Quick Look", "eye", "Space"),
     ("props", "Властивості|Properties", "info", "Alt+Enter"),
     ("help", "Довідка пошуку|Search help", "search", "F1"),
@@ -916,6 +922,7 @@ pub fn action(id: &str) {
         && matches!(
             cmd,
             "open"
+                | "openwith"
                 | "rename"
                 | "cut"
                 | "copy"
@@ -1134,6 +1141,28 @@ size:<2,5MB
             let p = a.pane_mut();
             p.loc_mut().selected = p.rows.iter().map(|e| e.path.clone()).collect()
         }),
+        "openwith" => {
+            if let [item] = chosen().as_slice() {
+                show("openwith", item.path.clone());
+                if read(|a| a.code_available.is_none()) {
+                    run(Request::CodeAvailable, |available: bool| {
+                        change(|a| a.code_available = Some(available))
+                    })
+                }
+            }
+        }
+        "chooseapp" if modal == "openwith" => {
+            let path = read(|a| a.form.clone());
+            close_modal();
+            match arg {
+                "code" => fire(Request::Tool(Tool::Code { path })),
+                "system" | "browse" => fire(Request::OpenWith {
+                    path,
+                    browse: arg == "browse",
+                }),
+                _ => {}
+            }
+        }
         "open" | "props" | "reveal" => {
             if let Some(e) = current() {
                 if modal == "quick" {

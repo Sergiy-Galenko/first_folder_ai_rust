@@ -432,6 +432,17 @@ fn dialog_content(a: &App) -> AnyView {
     };
     let body=match m{
  ""|"plan"=>().into_any(),
+ "openwith"=>{
+ let folder=a.pane().rows.iter().any(|e| e.path==a.form && e.dir);
+ view!{
+ <p title=a.form.clone() style="overflow-wrap:anywhere">{a.form.clone()}</p>
+ <div class="menu">
+ <button class="cmd" data-act="chooseapp:system">{icon(if folder{"folder-open"}else{"layout-grid"})}{a.tr(if folder{"Провідник Windows|File Explorer"}else{"Вибрати програму у Windows…|Choose an app in Windows…"}).to_owned()}</button>
+ {a.code_available.unwrap_or(false).then(||view!{<button class="cmd" data-act="chooseapp:code">{icon("file-code")}"Visual Studio Code"</button>})}
+ <button class="cmd" data-act="chooseapp:browse">{icon("external-link")}{a.tr("Знайти програму на ПК (.exe)…|Browse this PC (.exe)…").to_owned()}</button>
+ </div>
+ }.into_any()
+ },
  "quick"=>view!{<div class="stage">{media(a,&a.quick[a.position])}</div><div class="group">{btn("prevfile","arrow-left",a.tr("Назад|Previous"),false)}{commands(a,&["open","reveal"])}
  {(a.quick[a.position].ext=="pdf"&&!a.preview.0.is_empty()).then(||view!{<button disabled=a.pdf_page==0 data-act="pdfprev">"‹"</button>{a.preview.1.clone()}<button disabled=a.preview.1.split_whitespace().last().and_then(|s|s.parse::<u32>().ok()).is_none_or(|n|a.pdf_page+1>=n) data-act="pdfnext">"›"</button>})}
  {a.preview.0.starts_with("data:").then(||view!{<button data-act="fit">{a.tr("Вписати|Fit").to_string()}</button><button data-act="less">"−"</button><button data-act="larger">"+"</button>})}
@@ -444,10 +455,11 @@ fn dialog_content(a: &App) -> AnyView {
  "more"|"palette"|"tabmenu"|"keys"=>{
  let mut ids=vec!["mkdir","file","paste","pin","save","remember","forgetview","saveworkspace","loadworkspace","compare","undo","journal","settings","palette"];
  if !a.loc().selected.is_empty(){ids.splice(0..0,["open","quick","copy","cut","copyPath","collect","rename","tags","duplicate","zip","props","reveal"]);if a.loc().selected.len()>1{ids.extend(["organize","duplicates"])}
+ if a.loc().selected.len()==1{ids.insert(1,"openwith")}
  if a.prefs.split{ids.extend(["othercopy","othermove"])}
  if a.pane().current().is_some_and(|e|e.ext=="zip"){ids.push("extract")}}
  if m=="tabmenu"{ids=vec!["newtab","tabpin","tableft","tabright","close","reopen"]}
- if m=="palette"||m=="keys"{ids=COMMANDS.iter().filter(|c|m=="keys"||(!["dismiss","stop","restore","shelfcopy","shelfmove","shelfclear","shelfzip","reset"].contains(&c.0)&&(!["open","quick","copy","cut","copyPath","collect","rename","tags","duplicate","zip","props","reveal","organize","duplicates","othercopy","othermove","extract"].contains(&c.0)||ids.contains(&c.0)))).map(|c|c.0).collect()}
+ if m=="palette"||m=="keys"{ids=COMMANDS.iter().filter(|c|m=="keys"||(!["dismiss","stop","restore","shelfcopy","shelfmove","shelfclear","shelfzip","reset"].contains(&c.0)&&(!["open","openwith","quick","copy","cut","copyPath","collect","rename","tags","duplicate","zip","props","reveal","organize","duplicates","othercopy","othermove","extract"].contains(&c.0)||ids.contains(&c.0)))).map(|c|c.0).collect()}
  view!{
  {matches!(m,"palette"|"keys").then(||view!{<input id="value" placeholder="…" on:input=move |_|{
  let s=input("value").value().to_lowercase();let buttons=document().get_elements_by_class_name("cmd");for i in 0..buttons.length(){let b=buttons.item(i).unwrap().unchecked_into::<web_sys::HtmlElement>();b.set_hidden(!b.text_content().unwrap_or_default().to_lowercase().contains(&s))}

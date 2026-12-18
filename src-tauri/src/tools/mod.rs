@@ -16,6 +16,17 @@ use std::{
     sync::Mutex,
 };
 
+pub fn code_executable() -> Option<PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .filter(|p| p.is_absolute() && p.file_name().is_some_and(|n| n.eq_ignore_ascii_case("bin")))
+        .filter_map(|p| p.parent().map(|dir| dir.join("Code.exe")))
+        .chain(dirs::data_local_dir().map(|p| p.join("Programs/Microsoft VS Code/Code.exe")))
+        .chain([PathBuf::from(
+            r"C:\Program Files\Microsoft VS Code\Code.exe",
+        )])
+        .find(|p| p.is_file())
+}
+
 type Db = Mutex<Option<Connection>>;
 #[derive(Default)]
 pub struct Workbench {
@@ -46,18 +57,7 @@ impl Workbench {
             Code { path: s } => {
                 let p = path(&s)?;
                 ensure!(p.exists(), "File unavailable");
-                let exe = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-                    .filter(|p| p.is_absolute())
-                    .filter_map(|p| p.parent().map(|dir| dir.join("Code.exe")))
-                    .chain(
-                        dirs::data_local_dir()
-                            .map(|p| p.join("Programs/Microsoft VS Code/Code.exe")),
-                    )
-                    .chain([PathBuf::from(
-                        r"C:\Program Files\Microsoft VS Code\Code.exe",
-                    )])
-                    .find(|p| p.is_file())
-                    .context("VS Code unavailable")?;
+                let exe = code_executable().context("VS Code unavailable")?;
                 Command::new(exe).arg("--reuse-window").arg(p).spawn()?;
                 Ok(Value::Null)
             }

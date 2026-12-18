@@ -11,6 +11,18 @@ pub fn start(w: tauri::WebviewWindow) {
         thread::sleep(Duration::from_secs(2));
         for (name, width, height, script) in [
             (
+                "open-folder-with",
+                1280,
+                800,
+                r#"document.querySelector('[data-row="0"]').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,button:2}));setTimeout(()=>document.querySelector('[data-act=openwith]')?.click(),180)"#,
+            ),
+            (
+                "open-file-with",
+                1280,
+                800,
+                r#"document.querySelector('[data-act=cancel]')?.click();document.querySelector('[data-row][title$=".txt"]').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,button:2}));setTimeout(()=>document.querySelector('[data-act=openwith]')?.click(),180)"#,
+            ),
+            (
                 "tuning",
                 1280,
                 800,
@@ -144,7 +156,7 @@ pub fn start(w: tauri::WebviewWindow) {
             ),
         ] {
             w.set_size(tauri::LogicalSize::new(width, height)).unwrap();
-            if name == "list" {
+            if name == "list" || name == "tuning" {
                 w.eval("document.querySelector('[data-act=cancel]')?.click()")
                     .unwrap();
             }

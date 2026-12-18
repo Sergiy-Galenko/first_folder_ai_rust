@@ -176,6 +176,7 @@ struct App {
     timer: Option<Timeout>,
     preview_timer: Option<Timeout>,
     menu: String,
+    code_available: Option<bool>,
     form: String,
     work: Vec<Entry>,
     dest: String,

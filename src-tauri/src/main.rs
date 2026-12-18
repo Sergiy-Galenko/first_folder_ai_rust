@@ -2,6 +2,7 @@
 mod analysis;
 mod archive;
 mod catalog;
+mod chooser;
 mod operations;
 mod platform;
 mod preview;
@@ -76,9 +77,17 @@ fn handle(app: tauri::AppHandle, r: Request) -> Result<Value> {
             std::process::Command::new(std::env::current_exe()?).spawn()?;
             Value::Null
         }
+        Request::CodeAvailable => json!(tools::code_executable().is_some()),
         Request::Open(s) => {
             platform::path(&s)?;
             platform::launch(&s, false)?;
+            Value::Null
+        }
+        Request::OpenWith { path, browse } => {
+            let window = app
+                .get_webview_window("main")
+                .ok_or_else(|| anyhow::anyhow!("Window closed"))?;
+            chooser::open(window.hwnd()?.0 as usize, &path, browse)?;
             Value::Null
         }
         Request::RecycleBin => {
