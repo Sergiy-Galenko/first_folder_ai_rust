@@ -1,5 +1,6 @@
 mod ai;
 mod flow;
+mod rename;
 mod transfer;
 use crate::{analysis, archive, platform::*};
 use anyhow::{Context, Result, bail, ensure};
@@ -93,13 +94,15 @@ fn validate(e: &Entry, ids: &HashMap<String, String>) -> Result<()> {
     Ok(())
 }
 fn temp_path(dst: &Path) -> PathBuf {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
     dst.with_file_name(format!(
-        ".viter-{}-{}.partial",
+        ".viter-{}-{}-{}.partial",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
-            .as_nanos()
+            .as_nanos(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
     ))
 }
 fn journal(db: &Db, kind: &str, src: &str, dest: &str) -> Result<i64> {
@@ -136,7 +139,10 @@ impl Operations {
             "Selection"
         );
         let mut ids = HashMap::new();
-        if !matches!(kind.as_str(), "mkdir" | "file") {
+        if matches!(kind.as_str(), "mkdir" | "file") {
+            // A create operation has no source, even if a client sent a selected directory.
+            files.fill(Entry::default());
+        } else {
             for e in &mut files {
                 let p = guarded(path(&e.path)?)?;
                 let actual = entry(&p)?;
@@ -157,16 +163,26 @@ impl Operations {
                 );
                 *e = actual;
             }
-            for d in files.iter().filter(|e| e.dir) {
-                ensure!(
-                    !files
-                        .iter()
-                        .any(|e| e.path != d.path && Path::new(&e.path).starts_with(&d.path)),
-                    "Overlapping sources"
-                )
+            // Walk the ancestors once per item instead of comparing all pairs of folders.
+            let roots: HashSet<_> = files
+                .iter()
+                .filter(|e| e.dir)
+                .map(|e| e.path.to_lowercase())
+                .collect();
+            if !roots.is_empty() {
+                for item in &files {
+                    let key = item.path.to_lowercase();
+                    ensure!(
+                        !Path::new(&key).ancestors().skip(1).any(|ancestor| {
+                            ancestor.to_str().is_some_and(|s| roots.contains(s))
+                        }),
+                        "Overlapping sources"
+                    )
+                }
             }
         }
         let mut used = HashSet::new();
+        let mut suffixes = HashMap::new();
         let mut steps = Vec::new();
         for (e, d) in files.iter().zip(dests) {
             let original = check_dest(&d)?;
@@ -205,12 +221,14 @@ impl Operations {
                 && (ids.contains_key(&d)
                     || (e.path.to_lowercase() == d.to_lowercase()
                         && identity(&dst).ok().as_ref() == ids.get(&e.path)));
-            while (!case_only && exists(&dst)?) || used.contains(&string(&dst)?.to_lowercase()) {
+            while used.contains(&string(&dst)?.to_lowercase()) || (!case_only && exists(&dst)?) {
                 if matches!(kind.as_str(), "undo" | "rename" | "mkdir" | "file") {
                     error = "Ім’я зайняте • Already exists".into();
                     break;
                 }
-                count += 1;
+                let suffix = suffixes.entry((d.to_lowercase(), e.dir)).or_insert(1);
+                *suffix += 1;
+                count = *suffix;
                 dst = next_name(&original, count, e.dir)?;
             }
             used.insert(string(&dst)?.to_lowercase());
@@ -268,18 +286,7 @@ impl Operations {
             "move" | "rename" | "undo" => {
                 validate(e, &pending.ids)?;
                 move_new(src,&dest).context("Переміщення не виконано. Для іншого диска скористайтесь копіюванням • Move failed")?;
-                let moved = entry(&dest)?;
-                ensure!(
-                    identity(&dest)? == pending.ids[&e.path],
-                    "Check destination"
-                );
-                let guard = db.lock().unwrap();
-                let c = guard.as_ref().unwrap();
-                c.execute(
-                    "UPDATE OR REPLACE tags SET path=? WHERE path=? AND object=?",
-                    params![step.dest, e.path, pending.ids[&e.path]],
-                )?;
-                c.execute("DELETE FROM catalog.files WHERE path=?", [&e.path])?;
+                let moved = rename::finish_move(db, step, &pending.ids[&e.path])?;
                 return Ok(Some(Step {
                     source: moved,
                     dest: e.path.clone(),
@@ -310,7 +317,7 @@ impl Operations {
         Ok(None)
     }
     fn execute(&self, db: &Db, id: u32, skip: Vec<usize>) -> Result<Plan> {
-        let mut pending = self
+        let pending = self
             .pending
             .lock()
             .unwrap()
@@ -331,49 +338,12 @@ impl Operations {
         };
         let mut undo = vec![];
         let skipped: HashSet<_> = skip.into_iter().collect();
-        let mut originals = HashMap::new();
-        // Resolve overlapping names in two phases. Excluded inputs are never staged.
-        if matches!(pending.plan.action.as_str(), "rename" | "undo") {
-            let selected: Vec<_> = pending
-                .plan
-                .steps
-                .iter()
-                .enumerate()
-                .filter(|(i, s)| !skipped.contains(i) && s.error.is_empty())
-                .map(|(i, s)| (i, s.clone()))
-                .collect();
-            let overlap = selected
-                .iter()
-                .any(|(_, s)| pending.ids.contains_key(&s.dest));
-            if overlap {
-                let sources: HashSet<_> = selected
-                    .iter()
-                    .map(|(_, s)| s.source.path.as_str())
-                    .collect();
-                for (_, s) in &selected {
-                    validate(&s.source, &pending.ids)?;
-                    ensure!(
-                        !exists(path(&s.dest)?)? || sources.contains(s.dest.as_str()),
-                        "Excluded or occupied destination"
-                    )
-                }
-                for (i, s) in &selected {
-                    let mut stage = s.clone();
-                    stage.dest = string(&temp_path(path(&s.source.path)?))?;
-                    let jid = journal(db, "rename-stage", &stage.source.path, &stage.dest)?;
-                    let temporary = self
-                        .perform(db, &pending, &stage)
-                        .context("Перевірте журнал • Check journal")?
-                        .context("Stage")?
-                        .source;
-                    pending
-                        .ids
-                        .insert(temporary.path.clone(), pending.ids[&s.source.path].clone());
-                    originals.insert(*i, s.source.clone());
-                    pending.plan.steps[*i].source = temporary;
-                    finish(db, jid, "OK")?;
-                }
-            }
+        if matches!(pending.plan.action.as_str(), "rename" | "undo")
+            && pending.plan.steps.iter().enumerate().any(|(i, s)| {
+                !skipped.contains(&i) && s.error.is_empty() && pending.ids.contains_key(&s.dest)
+            })
+        {
+            return self.rename_batch(db, &pending, &skipped);
         }
         for (i, step) in pending.plan.steps.iter().enumerate() {
             if skipped.contains(&i) {
@@ -393,12 +363,8 @@ impl Operations {
             if s.error.is_empty() {
                 let jid = journal(db, &result.action, &s.source.path, &s.dest)?;
                 match self.perform(db, &pending, &s) {
-                    Ok(Some(mut reverse)) => {
+                    Ok(Some(reverse)) => {
                         let object = pending.ids[&s.source.path].clone();
-                        if let Some(original) = originals.get(&i) {
-                            reverse.dest = original.path.clone();
-                            s.source = original.clone()
-                        }
                         undo.push((reverse, object))
                     }
                     Ok(None) => (),

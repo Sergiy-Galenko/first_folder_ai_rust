@@ -12,7 +12,7 @@ import {
   bridge,
   fail,
 } from "./base.js";
-import { select, labeled, review } from "./files.js";
+import { select, labeled, review, previewArea } from "./files.js";
 
 const intents = {
   summary: ["Короткий опис", "Summary"],
@@ -158,7 +158,7 @@ export async function assistant(v) {
     t("Запитайте про вибрані документи", "Ask about the selected documents"),
   );
   const language = field(t("англійська", "Ukrainian"));
-  const out = box("wb-stack"),
+  const { result: out, clear, render } = previewArea(v),
     log = box("wb-stack"),
     state = box("wb-hint");
   const result = box("wb-stack");
@@ -167,25 +167,35 @@ export async function assistant(v) {
   const chatField = labeled(t("Запитання", "Question"), question),
     languageField = labeled(t("Мова перекладу", "Translate to"), language);
   const notice = box("wb-hint");
+  model.ariaLabel = t("Модель", "Model");
+  tasks.ariaLabel = t("Завдання", "Task");
+  state.setAttribute("role", "status");
   const refresh = async () => {
-    model.length = 1;
+    const previous = model.value;
+    model.disabled = true;
     try {
       const models = await flow("models");
+      model.length = 1;
       for (const m of models) model.add(new Option(m, m));
+      if (models.includes(previous)) model.value = previous;
       state.textContent = models.length
         ? "Ollama · 127.0.0.1 · " + models.length
         : t("Ollama не має локальних моделей", "No installed Ollama models");
     } catch {
+      model.length = 1;
       state.textContent = t(
         "Ollama недоступна. Запустіть ollama serve для чату, перекладу й аналізу фото.",
         "Ollama unavailable. Run ollama serve for chat, translation and image analysis.",
       );
+    } finally {
+      model.disabled = false;
+      if (model.value !== previous) update();
     }
   };
   function update() {
     token++;
     result.replaceChildren();
-    out.replaceChildren();
+    clear();
     chatField.hidden = tasks.value !== "chat";
     languageField.hidden = tasks.value !== "translate";
     log.hidden = tasks.value !== "chat";
@@ -208,7 +218,7 @@ export async function assistant(v) {
     const id = ++token,
       live = () => v.live() && token === id;
     result.replaceChildren();
-    out.replaceChildren();
+    clear();
     if (!v.paths.length || v.paths.length > 32)
       throw Error(t("Виберіть від 1 до 32 файлів", "Select 1–32 files"));
     if (kind === "chat" && !q)
@@ -260,7 +270,7 @@ export async function assistant(v) {
       if (!live()) return;
       history.push([q, answer]);
       log.prepend(box("wb-card", node("strong", "", q), pre(answer)));
-      question.value = "";
+      if (question.value.trim() === q) question.value = "";
       return;
     }
     const suggested = [];
@@ -320,6 +330,7 @@ export async function assistant(v) {
           }
         });
         const path = field(e.path + "." + kind + ".txt");
+        path.ariaLabel = t("Шлях для збереження", "Save path") + " · " + e.name;
         result.append(
           box("wb-card", node("b", "", e.name), pre(answer), row(path, save)),
         );
@@ -340,6 +351,8 @@ export async function assistant(v) {
           check = node("input", "");
         check.type = "checkbox";
         check.checked = true;
+        check.ariaLabel = t("Включити", "Include") + " · " + e.name;
+        input.ariaLabel = t("Пропозиція", "Suggestion") + " · " + e.name;
         const suffix =
           kind === "rename" && e.ext
             ? e.name.slice(e.name.lastIndexOf("."))
@@ -356,50 +369,62 @@ export async function assistant(v) {
       row(
         button(
           t("Перевірити зміни", "Review changes"),
-          async () => {
-            const items = suggested.filter((a) => a.check.checked);
-            if (!items.length)
-              throw Error(t("Виберіть зміни", "Select changes"));
-            if (kind === "tags") {
-              const data = items.map(({ e, input }) => [e, input.value]);
-              out.replaceChildren(
-                pre(data.map(([e, s]) => e.name + " → " + s).join("\n")),
-                row(
-                  button(
-                    t("Застосувати теги", "Apply tags"),
-                    async () => {
-                      await flow("labels", { labels: data });
-                      bridge();
-                      out.replaceChildren(pre("✓"));
-                    },
-                    "primary",
+          () =>
+            render(async (current) => {
+              const items = suggested.filter((a) => a.check.checked);
+              if (!items.length)
+                throw Error(t("Виберіть зміни", "Select changes"));
+              if (kind === "tags") {
+                const data = items.map(({ e, input }) => [e, input.value]);
+                return box(
+                  "wb-stack",
+                  pre(data.map(([e, s]) => e.name + " → " + s).join("\n")),
+                  row(
+                    button(
+                      t("Застосувати теги", "Apply tags"),
+                      async () => {
+                        v.busy = true;
+                        try {
+                          await flow("labels", { labels: data });
+                          bridge();
+                          if (current()) out.replaceChildren(pre("✓"));
+                        } finally {
+                          v.busy = false;
+                        }
+                      },
+                      "primary",
+                    ),
                   ),
-                ),
+                );
+              }
+              const dests = items.map(
+                ({ e, input, suffix }) =>
+                  e.path.slice(0, e.path.lastIndexOf("\\") + 1) +
+                  safeName(input.value) +
+                  (kind === "sort" ? "\\" + e.name : suffix),
               );
-              return;
-            }
-            const dests = items.map(
-              ({ e, input, suffix }) =>
-                e.path.slice(0, e.path.lastIndexOf("\\") + 1) +
-                safeName(input.value) +
-                (kind === "sort" ? "\\" + e.name : suffix),
-            );
-            const plan = await rpc({
-              Plan: [
-                kind === "sort" ? "move" : "rename",
-                items.map((a) => a.e),
-                dests,
-              ],
-            });
-            out.replaceChildren(review(v, plan));
-          },
+              const plan = await rpc({
+                Plan: [
+                  kind === "sort" ? "move" : "rename",
+                  items.map((a) => a.e),
+                  dests,
+                ],
+              });
+              if (current()) return review(v, plan);
+            }),
           "primary",
         ),
       ),
     );
   }
   const generateButton = button(t("Виконати", "Run"), generate, "primary");
-  result.oninput = () => out.replaceChildren();
+  result.oninput = clear;
+  question.onkeydown = (e) => {
+    if (e.key === "Enter" && !e.isComposing) {
+      e.preventDefault();
+      generateButton.click();
+    }
+  };
   const listen = button(t("Голос · 7 с", "Voice · 7 s"), async () => {
     state.textContent = t("Слухаю…", "Listening…");
     const cmd = await flow("voice");

@@ -4,8 +4,11 @@ use contracts::*;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::{
     collections::HashMap,
-    path::Path,
-    sync::atomic::{AtomicU32, Ordering},
+    path::{Path, PathBuf},
+    sync::{
+        Mutex,
+        atomic::{AtomicU32, Ordering},
+    },
 };
 pub fn database(root: &Path) -> Result<Connection> {
     std::fs::create_dir_all(root)?;
@@ -67,25 +70,32 @@ pub fn tag(db: &Connection, e: &Entry, labels: &str) -> Result<()> {
     )?;
     Ok(())
 }
-fn walk(root: &Path, deep: bool) -> walkdir::IntoIter {
+fn walk(root: &Path) -> walkdir::IntoIter {
     walkdir::WalkDir::new(root)
         .follow_links(false)
         .follow_root_links(false)
         .min_depth(1)
-        .max_depth(if deep { usize::MAX } else { 1 })
         .into_iter()
 }
+// The next Unicode scalar after '\' is ']'. This half-open binary range uses
+// the path primary key and does not interpret SQL wildcards in directory names.
+fn bounds(s: &str) -> [String; 2] {
+    let root = s.trim_end_matches('\\');
+    [format!("{root}\\"), format!("{root}]")]
+}
+
 pub fn index(db: &mut Connection, s: &str) -> Result<usize> {
     let root = path(s)?;
     ensure!(root.is_dir(), "Folder");
     let tx = db.transaction()?;
-    let prefix = format!("{}\\", s.trim_end_matches('\\'));
     tx.execute(
-        "DELETE FROM catalog.files WHERE substr(path,1,length(?1))=?1",
-        [prefix],
+        "DELETE FROM catalog.files WHERE path>=? AND path<?",
+        bounds(s),
     )?;
+    let mut insert = tx.prepare("INSERT INTO catalog.files(path,data) VALUES(?,?)")?;
+    let mut name = tx.prepare("INSERT INTO catalog.names(rowid,name) VALUES(?,?)")?;
     let mut n = 0;
-    let mut it = walk(root, true);
+    let mut it = walk(root);
     while let Some(x) = it.next() {
         let d = x?;
         let p = d.path();
@@ -110,166 +120,318 @@ pub fn index(db: &mut Connection, s: &str) -> Result<usize> {
             }
             continue;
         }
-        let id:i64=tx.query_row("INSERT INTO catalog.files VALUES(?,?) ON CONFLICT(path) DO UPDATE SET data=excluded.data RETURNING rowid",params![e.path,serde_json::to_string(&e)?],|r|r.get(0))?;
-        tx.execute(
-            "INSERT OR REPLACE INTO catalog.names(rowid,name) VALUES(?,?)",
-            params![id, crate::search::fold(&e.name)],
-        )?;
+        insert.execute(params![e.path, serde_json::to_string(&e)?])?;
+        name.execute(params![
+            tx.last_insert_rowid(),
+            crate::search::fold(&e.name)
+        ])?;
         n += 1;
     }
+    drop(name);
+    drop(insert);
     tx.commit()?;
     Ok(n)
 }
-pub fn list(db: &Connection, q: Query, latest: &AtomicU32) -> Result<Listing> {
-    let search = Search::parse(&q.text, chrono::Local::now().date_naive())?;
-    let mut tags = HashMap::new();
-    let mut statement = db.prepare("SELECT path,object,labels FROM tags")?;
-    for row in statement.query_map([], |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            (r.get::<_, String>(1)?, r.get::<_, String>(2)?),
-        ))
-    })? {
-        let (k, v) = row?;
-        tags.insert(k, v);
-    }
-    let mut items = Vec::new();
-    let mut omitted = 0;
-    let mut add = |mut e: Entry| {
-        if (!q.hidden && e.attr & 2 != 0) || (!q.system && e.attr & 4 != 0) {
-            return;
-        }
-        if let Some((id, t)) = tags.get(&e.path)
-            && identity(Path::new(&e.path)).ok().as_ref() == Some(id)
-        {
-            e.tags = t.clone()
-        }
-        if (q.path != "@tags" || !e.tags.is_empty()) && search.matches(&e) {
-            items.push(e)
-        }
+pub fn list_shared(
+    db: &Mutex<Option<Connection>>,
+    q: Query,
+    latest: &AtomicU32,
+) -> Result<Listing> {
+    let job = {
+        let db = db.lock().unwrap();
+        ListingJob::read(db.as_ref().unwrap(), q, latest)?
     };
-    if q.scope == 2 && search.root.is_none() {
-        let term = search.trigram();
-        let mut stmt=db.prepare(if term.is_some(){"SELECT data FROM catalog.files WHERE rowid IN (SELECT rowid FROM catalog.names WHERE names MATCH ?1)"}else{"SELECT data FROM catalog.files WHERE ?1 IS NULL"})?;
-        for row in stmt.query_map([term], |r| r.get::<_, String>(0))? {
-            ensure!(latest.load(Ordering::Relaxed) == q.id, "Cancelled");
-            add(serde_json::from_str(&row?)?)
-        }
-    } else if q.path.starts_with('@') && search.root.is_none() {
-        let values = if q.path == "@tags" {
-            tags.keys().cloned().collect::<Vec<_>>()
+    // The potentially slow directory traversal and sorting must not block
+    // other panes, preference writes or the transfer journal.
+    job.finish(latest)
+}
+
+#[cfg(test)]
+pub fn list(db: &Connection, q: Query, latest: &AtomicU32) -> Result<Listing> {
+    ListingJob::read(db, q, latest)?.finish(latest)
+}
+
+struct ListingJob {
+    q: Query,
+    search: Search,
+    tags: HashMap<String, (String, String)>,
+    root: Option<PathBuf>,
+    paths: Vec<String>,
+    items: Vec<Ranked>,
+    omitted: usize,
+}
+
+struct Ranked {
+    entry: Entry,
+    name: String,
+    rank: u8,
+}
+
+impl ListingJob {
+    fn read(db: &Connection, q: Query, latest: &AtomicU32) -> Result<Self> {
+        ensure!(latest.load(Ordering::Relaxed) == q.id, "Cancelled");
+        let search = Search::parse(&q.text, chrono::Local::now().date_naive())?;
+        let root = if let Some(s) = search.root.as_deref() {
+            Some(path(s)?.to_owned())
+        } else if q.scope == 2 || q.path.starts_with('@') {
+            None
         } else {
-            let data = db
-                .query_row("SELECT v FROM prefs WHERE k=?", [&q.path], |r| {
+            Some(path(&q.path)?.to_owned())
+        };
+        let mut tags = HashMap::new();
+        let mut statement = db.prepare(if root.is_some() {
+            "SELECT path,object,labels FROM tags WHERE path>=? AND path<?"
+        } else {
+            "SELECT path,object,labels FROM tags"
+        })?;
+        let range = root.as_deref().and_then(Path::to_str).map(bounds);
+        let mut rows = statement.query(rusqlite::params_from_iter(range.iter().flatten()))?;
+        while let Some(row) = rows.next()? {
+            ensure!(latest.load(Ordering::Relaxed) == q.id, "Cancelled");
+            tags.insert(row.get(0)?, (row.get(1)?, row.get(2)?));
+        }
+        let mut job = Self {
+            q,
+            search,
+            root,
+            tags,
+            paths: vec![],
+            items: vec![],
+            omitted: 0,
+        };
+        if job.root.is_none() {
+            if job.q.scope == 2 {
+                let term = job.search.trigram();
+                let mut stmt = db.prepare(if term.is_some() {
+                    "SELECT data FROM catalog.files WHERE rowid IN (SELECT rowid FROM catalog.names WHERE names MATCH ?1)"
+                } else {
+                    "SELECT data FROM catalog.files WHERE ?1 IS NULL"
+                })?;
+                let mut rows = stmt.query([term])?;
+                while let Some(row) = rows.next()? {
+                    ensure!(latest.load(Ordering::Relaxed) == job.q.id, "Cancelled");
+                    job.add(serde_json::from_str(row.get_ref(0)?.as_str()?)?);
+                }
+            } else if job.q.path == "@tags" {
+                job.paths = job.tags.keys().cloned().collect();
+            } else if let Some(data) = db
+                .query_row("SELECT v FROM prefs WHERE k=?", [&job.q.path], |r| {
                     r.get::<_, String>(0)
                 })
                 .optional()?
-                .unwrap_or("[]".into());
-            serde_json::from_str(&data)?
+            {
+                job.paths = serde_json::from_str(&data)?;
+            }
+        }
+        Ok(job)
+    }
+
+    fn visible(&self, e: &Entry) -> bool {
+        (self.q.hidden || e.attr & 2 == 0) && (self.q.system || e.attr & 4 == 0)
+    }
+
+    fn add(&mut self, mut e: Entry) {
+        if !self.visible(&e) {
+            return;
+        }
+        if let Some((id, t)) = self.tags.get(&e.path)
+            && identity(Path::new(&e.path)).ok().as_ref() == Some(id)
+        {
+            e.tags.clone_from(t)
+        }
+        if self.q.path == "@tags" && self.search.root.is_none() && e.tags.is_empty() {
+            return;
+        }
+        if let Some(name) = self.search.matching_name(&e) {
+            let rank = if self.q.sort == 0 {
+                self.search.rank(&name)
+            } else {
+                0
+            };
+            self.items.push(Ranked {
+                entry: e,
+                name,
+                rank,
+            });
+        }
+    }
+
+    fn finish(mut self, latest: &AtomicU32) -> Result<Listing> {
+        let id = self.q.id;
+        let check = || -> Result<()> {
+            ensure!(latest.load(Ordering::Relaxed) == id, "Cancelled");
+            Ok(())
         };
-        for p in values {
-            if let Ok(e) = entry(path(&p)?) {
-                add(e)
-            } else {
-                omitted += 1
-            }
-        }
-    } else {
-        let root = path(search.root.as_deref().unwrap_or(&q.path))?;
-        std::fs::read_dir(root)?;
-        let mut it = walk(root, q.scope == 1 || search.root.is_some());
-        while let Some(x) = it.next() {
-            ensure!(latest.load(Ordering::Relaxed) == q.id, "Cancelled");
-            if let Some(e) = x
-                .ok()
-                .and_then(|d| from_metadata(d.path(), d.metadata().ok()?).ok())
-            {
-                if e.dir
-                    && (!e.local()
-                        || (!q.hidden && e.attr & 2 != 0)
-                        || (!q.system && e.attr & 4 != 0))
-                {
-                    it.skip_current_dir()
+        check()?;
+        if let Some(root) = self.root.take() {
+            if self.q.scope == 1 || self.search.root.is_some() {
+                // Surface invalid/inaccessible roots instead of an empty listing.
+                std::fs::read_dir(&root)?;
+                let mut it = walk(&root);
+                while let Some(x) = it.next() {
+                    check()?;
+                    if let Some(e) = x
+                        .ok()
+                        .and_then(|d| from_metadata(d.path(), d.metadata().ok()?).ok())
+                    {
+                        if e.dir && (!e.local() || !self.visible(&e)) {
+                            it.skip_current_dir()
+                        }
+                        self.add(e)
+                    } else {
+                        self.omitted += 1
+                    }
                 }
-                add(e)
             } else {
-                omitted += 1
+                // On Windows read_dir already supplies file metadata. A depth-limited
+                // recursive walker additionally opens each child directory.
+                for child in std::fs::read_dir(root)? {
+                    check()?;
+                    if let Some(e) = child
+                        .ok()
+                        .and_then(|d| from_metadata(&d.path(), d.metadata().ok()?).ok())
+                    {
+                        self.add(e)
+                    } else {
+                        self.omitted += 1
+                    }
+                }
+            }
+        } else {
+            for p in std::mem::take(&mut self.paths) {
+                check()?;
+                if let Ok(e) = path(&p).and_then(entry) {
+                    self.add(e)
+                } else {
+                    self.omitted += 1
+                }
             }
         }
+        check()?;
+        let q = &self.q;
+        self.items.sort_unstable_by(|a, b| {
+            let (l, r) = (&a.entry, &b.entry);
+            (q.folders && !l.dir, a.rank)
+                .cmp(&(q.folders && !r.dir, b.rank))
+                .then_with(|| {
+                    let order = match q.sort {
+                        2 => l.modified.cmp(&r.modified),
+                        3 => l.ext.cmp(&r.ext),
+                        4 => l.size.cmp(&r.size),
+                        5 => l.tags.cmp(&r.tags),
+                        6 => Path::new(&l.path)
+                            .parent()
+                            .cmp(&Path::new(&r.path).parent()),
+                        _ => std::cmp::Ordering::Equal,
+                    }
+                    .then_with(|| natord::compare(&a.name, &b.name))
+                    .then_with(|| l.path.cmp(&r.path));
+                    if q.reverse { order.reverse() } else { order }
+                })
+        });
+        check()?;
+        let mut siblings = vec![];
+        if q.columns
+            && !q.path.starts_with('@')
+            && let Some(parent) = Path::new(&q.path).parent()
+            && let Ok(iter) = std::fs::read_dir(parent)
+        {
+            for child in iter.flatten().take(2000) {
+                check()?;
+                if let Ok(metadata) = child.metadata()
+                    && metadata.is_dir()
+                    && let Ok(folder) = from_metadata(&child.path(), metadata)
+                    && self.visible(&folder)
+                {
+                    siblings.push(folder.path)
+                }
+            }
+            siblings.sort_by(|a, b| natord::compare(a, b));
+        }
+        Ok(Listing {
+            siblings,
+            total: self.items.len(),
+            items: self.items.into_iter().map(|r| r.entry).collect(),
+            omitted: self.omitted,
+            filters: self.search.chips,
+            id,
+        })
     }
-    items.sort_by_cached_key(|e| {
-        (
-            q.folders && !e.dir,
-            if q.sort == 0 { search.rank(e) } else { 0 },
-            Key {
-                index: q.sort,
-                desc: q.reverse,
-                name: e.name.to_lowercase(),
-                date: e.modified.clone(),
-                size: e.size,
-                ext: e.ext.clone(),
-                path: e.path.clone(),
-                tags: e.tags.clone(),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn index_rebuild_and_tag_bounds_are_literal() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut db = database(&tmp.path().join("profile"))?;
+        let latest = AtomicU32::new(0);
+        let root = tmp.path().join("дані_%");
+        let adjacent = tmp.path().join("дані_%копія");
+        for dir in [&root, &adjacent] {
+            fs::create_dir(dir)?;
+            let doc = dir.join("старий.txt");
+            fs::write(&doc, "abc")?;
+            tag(&db, &entry(&doc)?, "Документи")?;
+            assert_eq!(index(&mut db, &string(dir)?)?, 1);
+        }
+        let q = Query {
+            path: string(&root)?,
+            text: "tag:документи".into(),
+            ..Default::default()
+        };
+        let plan = ListingJob::read(&db, q.clone(), &latest)?;
+        assert_eq!(plan.tags.len(), 1);
+        assert_eq!(plan.finish(&latest)?.total, 1);
+        fs::rename(root.join("старий.txt"), root.join("новий.txt"))?;
+        assert_eq!(index(&mut db, &string(&root)?)?, 1);
+        for (word, dir) in [("старий", &adjacent), ("новий", &root)] {
+            let rows = list(
+                &db,
+                Query {
+                    scope: 2,
+                    text: word.into(),
+                    ..q.clone()
+                },
+                &latest,
+            )?;
+            assert_eq!(rows.total, 1);
+            assert_eq!(Path::new(&rows.items[0].path).parent(), Some(dir.as_path()));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn listing_checks_cancellation_and_handles_stale_pins() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let db = database(&tmp.path().join("profile"))?;
+        let latest = AtomicU32::new(0);
+        let root = tmp.path().join("empty");
+        fs::create_dir(&root)?;
+        let q = Query {
+            path: string(&root)?,
+            ..Default::default()
+        };
+        let pending = ListingJob::read(&db, q, &latest)?;
+        latest.store(1, Ordering::Relaxed);
+        assert!(pending.finish(&latest).is_err());
+        db.execute(
+            "INSERT INTO prefs VALUES('@pins',?)",
+            [serde_json::to_string(&["bad path", &string(&root)?])?],
+        )?;
+        let result = list_shared(
+            &Mutex::new(Some(db)),
+            Query {
+                id: 1,
+                path: "@pins".into(),
+                ..Default::default()
             },
-        )
-    });
-    let mut siblings = vec![];
-    if q.columns
-        && !q.path.starts_with('@')
-        && let Some(parent) = Path::new(&q.path).parent()
-        && let Ok(iter) = std::fs::read_dir(parent)
-    {
-        for child in iter.flatten().take(2000) {
-            if let Ok(metadata) = child.metadata()
-                && metadata.is_dir()
-                && let Ok(folder) = from_metadata(&child.path(), metadata)
-                && (q.hidden || folder.attr & 2 == 0)
-                && (q.system || folder.attr & 4 == 0)
-            {
-                siblings.push(folder.path)
-            }
-        }
-        siblings.sort_by(|a, b| natord::compare(a, b));
-    }
-    Ok(Listing {
-        siblings,
-        total: items.len(),
-        items,
-        omitted,
-        filters: search.chips,
-        id: q.id,
-    })
-}
-#[derive(Eq, PartialEq)]
-struct Key {
-    index: u8,
-    desc: bool,
-    name: String,
-    date: String,
-    size: Option<u64>,
-    ext: String,
-    path: String,
-    tags: String,
-}
-impl Ord for Key {
-    fn cmp(&self, b: &Self) -> std::cmp::Ordering {
-        let c = match self.index {
-            2 => self.date.cmp(&b.date),
-            3 => self.ext.cmp(&b.ext),
-            4 => self.size.cmp(&b.size),
-            5 => self.tags.cmp(&b.tags),
-            6 => Path::new(&self.path)
-                .parent()
-                .cmp(&Path::new(&b.path).parent()),
-            _ => std::cmp::Ordering::Equal,
-        }
-        .then_with(|| natord::compare(&self.name, &b.name))
-        .then_with(|| self.path.cmp(&b.path));
-        if self.desc { c.reverse() } else { c }
-    }
-}
-impl PartialOrd for Key {
-    fn partial_cmp(&self, b: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(b))
+            &latest,
+        )?;
+        assert_eq!((result.total, result.omitted), (1, 1));
+        Ok(())
     }
 }

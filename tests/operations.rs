@@ -111,6 +111,24 @@ fn restartable_queue_and_undo() {
     assert!(!dest.exists() && src.exists() && d.path().join("Viter Undo/out.bin").exists());
 }
 #[test]
+fn failed_transfer_does_not_clear_undo() -> Result<()> {
+    let (d, db, ops) = fixture();
+    let source = d.path().join("source");
+    let moved = d.path().join("renamed");
+    let copy = d.path().join("copy");
+    fs::write(&source, "original")?;
+    let p = ops.plan("move".into(), vec![entry(&source)?], vec![s(&moved)])?;
+    ops.execute(&db, p.id, vec![])?;
+    let p = ops.plan("copy".into(), vec![entry(&moved)?], vec![s(&copy)])?;
+    fs::write(&copy, "occupied")?;
+    assert!(!ops.execute(&db, p.id, vec![])?.steps[0].error.is_empty());
+    let undo: Plan = serde_json::from_value(ops.process(Request::Undo, &db)?)?;
+    ops.execute(&db, undo.id, vec![])?;
+    assert_eq!(fs::read(source)?, b"original");
+    assert_eq!(fs::read(copy)?, b"occupied");
+    Ok(())
+}
+#[test]
 fn split_join_links_regex() {
     let (d, db, o) = fixture();
     let src = d.path().join("тест-21.txt");
@@ -174,6 +192,70 @@ fn sync_and_rules() {
         .unwrap();
     assert_eq!(r.as_array().unwrap().len(), 1);
     assert!(!b.join("Pictures").exists());
+}
+#[test]
+fn sync_skips_subtrees_blocked_by_a_file() -> Result<()> {
+    let (d, db, ops) = fixture();
+    let left = d.path().join("left");
+    let right = d.path().join("right");
+    fs::create_dir_all(left.join("blocked/deeper"))?;
+    fs::create_dir_all(right.join("reverse/deeper"))?;
+    fs::write(left.join("blocked/deeper/document"), "important")?;
+    fs::write(right.join("reverse/deeper/document"), "important")?;
+    fs::write(right.join("blocked"), "existing")?;
+    fs::write(left.join("reverse"), "existing")?;
+    fs::write(left.join("safe"), "allowed")?;
+    let result = ops.process(
+        Request::Flow(json!({"op":"sync","paths":[left],"dest":right,"both":true})),
+        &db,
+    )?;
+    assert_eq!(result["conflicts"].as_array().unwrap().len(), 2);
+    let plan: Plan = serde_json::from_value(result["plan"].clone())?;
+    assert_eq!(plan.steps.len(), 1);
+    assert_eq!(plan.steps[0].source.name, "safe");
+    Ok(())
+}
+#[test]
+fn folder_rename_keeps_nested_tags_and_expires_only_its_index() -> Result<()> {
+    let (d, db, ops) = fixture();
+    let base = d.path().join("root");
+    let old = base.join("ї_%");
+    let new = base.join("renamed");
+    let sibling = base.join("ї_%2");
+    fs::create_dir_all(old.join("nested"))?;
+    fs::create_dir(&sibling)?;
+    let tagged = old.join("nested").join("note.txt");
+    let other = sibling.join("note.txt");
+    fs::write(&tagged, "one")?;
+    fs::write(&other, "two")?;
+    {
+        let mut guard = db.lock().unwrap();
+        let c = guard.as_mut().unwrap();
+        catalog::tag(c, &entry(&tagged)?, "Important")?;
+        catalog::tag(c, &entry(&other)?, "Separate")?;
+        catalog::index(c, &s(&base))?;
+    }
+    let plan = ops.plan("rename".into(), vec![entry(&old)?], vec![s(&new)])?;
+    assert!(ops.execute(&db, plan.id, vec![])?.steps[0].error.is_empty());
+    let renamed = new.join("nested").join("note.txt");
+    let result = ops.process(
+        Request::Flow(json!({"op":"entries","paths":[renamed,other]})),
+        &db,
+    )?;
+    assert_eq!(result[0]["tags"], "Important");
+    assert_eq!(result[1]["tags"], "Separate");
+    let guard = db.lock().unwrap();
+    let db = guard.as_ref().unwrap();
+    let count = |file: &Path| {
+        db.query_row(
+            "SELECT count(*) FROM catalog.files WHERE path=?",
+            [s(file)],
+            |r| r.get::<_, i64>(0),
+        )
+    };
+    assert_eq!(count(&tagged)?, 0);
+    assert_eq!(count(&other)?, 1);
+    Ok(())
 }
 #[test]
 fn organize_and_restore() {
@@ -281,6 +363,62 @@ fn rename_cycle() {
             .error
             .is_empty()
     );
+}
+#[test]
+fn locked_cycle_restores_staged_files() -> Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let (d, db, ops) = fixture();
+    let a = d.path().join("first");
+    let b = d.path().join("second");
+    fs::write(&a, "one")?;
+    fs::write(&b, "two")?;
+    let plan = ops.plan(
+        "rename".into(),
+        vec![entry(&a)?, entry(&b)?],
+        vec![s(&b), s(&a)],
+    )?;
+    let _lock = fs::OpenOptions::new().read(true).share_mode(1).open(&b)?;
+    let error = ops.execute(&db, plan.id, vec![]).unwrap_err();
+    assert!(error.to_string().contains("Rolled back"), "{error:#}");
+    assert_eq!(fs::read(&a)?, b"one");
+    assert_eq!(fs::read(&b)?, b"two");
+    assert_eq!(ops.process(Request::Recovery, &db)?, 0);
+    Ok(())
+}
+#[test]
+fn rename_cycle_restores_names_after_metadata_error() -> Result<()> {
+    let (d, db, ops) = fixture();
+    let a = d.path().join("first");
+    let b = d.path().join("second");
+    fs::write(&a, "one")?;
+    fs::write(&b, "two")?;
+    let plan = ops.plan(
+        "rename".into(),
+        vec![entry(&a)?, entry(&b)?],
+        vec![s(&b), s(&a)],
+    )?;
+    {
+        let guard = db.lock().unwrap();
+        let c = guard.as_ref().unwrap();
+        catalog::tag(c, &entry(&a)?, "First")?;
+        c.execute_batch("CREATE TRIGGER test_fail BEFORE UPDATE ON tags BEGIN SELECT RAISE(ABORT, 'failed'); END;")?;
+    }
+    let error = ops.execute(&db, plan.id, vec![]).unwrap_err();
+    assert!(error.to_string().contains("Rolled back"), "{error:#}");
+    assert_eq!(fs::read(&a)?, b"one");
+    assert_eq!(fs::read(&b)?, b"two");
+    let result = ops.process(Request::Flow(json!({"op":"entries","paths":[a]})), &db)?;
+    assert_eq!(result[0]["tags"], "First");
+    let dest = d.path().join("other");
+    let single = ops.plan("move".into(), vec![entry(&a)?], vec![s(&dest)])?;
+    assert!(
+        !ops.execute(&db, single.id, vec![])?.steps[0]
+            .error
+            .is_empty()
+    );
+    assert_eq!(fs::read(&a)?, b"one");
+    assert!(!dest.exists());
+    Ok(())
 }
 #[test]
 fn undo_changed() {
@@ -613,6 +751,10 @@ fn stress_directory() {
     println!("100k native list {:?}", start.elapsed());
     assert_eq!(rows.total, 100000);
     assert_eq!(rows.items[99999].name, "report 99999.txt");
-    assert_eq!(crate::page(&rows, 0, 1024).items.len(), 1024);
-    assert_eq!(crate::page(&rows, 99328, 1024).items.len(), 672);
+    let mut pending = crate::Pages::new(rows);
+    assert_eq!(pending.take(1024).items.len(), 1024);
+    for _ in 1..97 {
+        pending.take(1024);
+    }
+    assert_eq!(pending.take(1024).items.len(), 672);
 }

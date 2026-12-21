@@ -33,14 +33,19 @@ export const pre = (s) => node("pre", "wb-code", s);
 export const hint = (uk, en) => box("wb-hint", t(uk, en));
 export function button(label, fn, cls = "") {
   const e = node("button", cls, label);
+  e.type = "button";
   e.onclick = async () => {
-    e.disabled = true;
+    if (e.ariaBusy === "true") return;
+    e.ariaBusy = "true";
+    const status = $("#wb-error");
+    if (status) status.hidden = true;
     try {
       await fn();
     } catch (err) {
-      fail(err);
+      // A delayed response must not replace an error in another tool.
+      if (status === $("#wb-error")) fail(err);
     } finally {
-      e.disabled = false;
+      e.ariaBusy = "false";
     }
   };
   return e;
@@ -60,6 +65,14 @@ export const rpc = async (req) =>
   );
 export const run = (kind, opts = {}) => rpc({ Tool: { kind, ...opts } });
 export const flow = (op, opts = {}) => rpc({ Flow: { op, ...opts } });
+let hasCode;
+export function codeButton(path) {
+  const launch = button("VS Code", () => run("Code", { path }));
+  launch.hidden = true;
+  hasCode ??= rpc("CodeAvailable").catch(() => false);
+  hasCode.then((available) => (launch.hidden = !available));
+  return launch;
+}
 export function bridge(path = "") {
   const i = $("#tool-go");
   i.value = path;
@@ -82,7 +95,11 @@ export function pager(prev, next, label) {
     b = button("›", next || (() => {}));
   a.disabled = !prev;
   b.disabled = !next;
-  return row(a, label, b);
+  a.ariaLabel = a.title = t("Попередня сторінка", "Previous page");
+  b.ariaLabel = b.title = t("Наступна сторінка", "Next page");
+  const indicator = node("span", "wb-hint", label);
+  indicator.setAttribute("role", "status");
+  return row(a, indicator, b);
 }
 export function field(value, placeholder = "") {
   const i = node("input", "wb-input");
@@ -93,6 +110,8 @@ export function field(value, placeholder = "") {
 // File rows are virtualized by Leptos. Reapply annotations only after list changes.
 let marks = new Map(),
   sizes = {},
+  hadMarks = false,
+  hasSizes = false,
   scheduled = false;
 export function gitMarks(files) {
   marks = new Map(files.map(([xy, _, path]) => [path.toLowerCase(), xy]));
@@ -100,10 +119,11 @@ export function gitMarks(files) {
 }
 export function folderSizes(data) {
   sizes = data;
+  hasSizes = Object.keys(data).length > 0;
   paint();
 }
 function paint() {
-  if (scheduled) return;
+  if (scheduled || (!marks.size && !hadMarks && !hasSizes)) return;
   scheduled = true;
   requestAnimationFrame(() => {
     scheduled = false;
@@ -116,10 +136,11 @@ function paint() {
           : /[A?]/.test(xy)
             ? "add"
             : "mod";
-      } else {
+      } else if (el.hasAttribute("data-git")) {
         delete el.dataset.git;
         delete el.dataset.state;
       }
+      if (!hasSizes || el.dataset.folder !== "true") continue;
       const cell = el.querySelector(".size");
       if (cell && Object.hasOwn(sizes, el.title)) {
         const label = "≈ " + size(sizes[el.title]);
@@ -129,6 +150,7 @@ function paint() {
         }
       }
     }
+    hadMarks = marks.size > 0;
   });
 }
 export function watchRows() {

@@ -1,5 +1,6 @@
 mod actions;
 mod options;
+mod updates;
 mod views;
 use actions::*;
 use contracts::*;
@@ -10,6 +11,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, HashSet},
+    rc::Rc,
 };
 use views::*;
 use wasm_bindgen::{JsCast, prelude::*};
@@ -107,17 +109,39 @@ impl Workspace {
             let p = &mut a.panes[i];
             p.tabs = tabs;
             p.index = self.indices[i];
-            p.rows.clear();
+            p.rows = Default::default();
+            p.selection = Selection::default();
             p.id += 1;
         }
-        a.active = self.active;
+        a.active = if a.prefs.split { self.active } else { 0 };
     }
 }
 #[derive(Default)]
+struct Selection {
+    size: Option<u64>,
+    kinds: BTreeMap<&'static str, usize>,
+}
+impl Selection {
+    fn add(&mut self, e: &Entry) {
+        if let Some(size) = e.size {
+            self.size = Some(self.size.unwrap_or(0).saturating_add(size));
+        }
+        *self.kinds.entry(e.kind()).or_default() += 1;
+    }
+}
+
+#[derive(Default)]
 struct Pane {
+    selection: Selection,
+    timer: Option<Timeout>,
+    checking: bool,
+    next_virtual_check: f64,
+    pending_reload: bool,
+    last_error: Option<String>,
+    cursor_index: Option<usize>,
     tabs: Vec<Tab>,
     index: usize,
-    rows: Vec<Entry>,
+    rows: Rc<Vec<Entry>>,
     id: u32,
     busy: bool,
     omitted: usize,
@@ -139,19 +163,56 @@ impl Pane {
     fn loc_mut(&mut self) -> &mut Location {
         &mut self.tab_mut().loc
     }
+    fn summarize(&mut self) {
+        let mut stats = Selection::default();
+        if self.loc().selected.len() == 1
+            && let Some(item) = self.current()
+            && self.loc().selected.contains(&item.path)
+        {
+            stats.add(item);
+        } else if !self.loc().selected.is_empty() {
+            for item in self
+                .rows
+                .iter()
+                .filter(|item| self.loc().selected.contains(&item.path))
+            {
+                stats.add(item)
+            }
+        }
+        self.selection = stats;
+    }
     fn chosen(&self) -> Vec<Entry> {
+        if self.loc().selected.is_empty() {
+            return vec![];
+        }
+        if self.loc().selected.len() == 1
+            && let Some(item) = self.current()
+            && self.loc().selected.contains(&item.path)
+        {
+            return vec![item.clone()];
+        }
         self.rows
             .iter()
             .filter(|e| self.loc().selected.contains(&e.path))
             .cloned()
             .collect()
     }
+    fn current_index(&self) -> Option<usize> {
+        let path = &self.loc().cursor;
+        if path.is_empty() {
+            return None;
+        }
+        self.cursor_index
+            .filter(|i| self.rows.get(*i).is_some_and(|e| e.path == *path))
+            .or_else(|| self.rows.iter().position(|e| e.path == *path))
+    }
     fn current(&self) -> Option<&Entry> {
-        self.rows.iter().find(|e| e.path == self.loc().cursor)
+        self.current_index().and_then(|i| self.rows.get(i))
     }
 }
 #[derive(Default)]
 struct App {
+    version: String,
     tuning: Tuning,
     prefs: Prefs,
     panes: [Pane; 2],
@@ -163,7 +224,7 @@ struct App {
     recent: Vec<String>,
     smart: BTreeMap<String, Location>,
     shelf: Vec<Entry>,
-    cut: Vec<String>,
+    cut: HashSet<String>,
     modal: String,
     message: String,
     status: String,
@@ -171,11 +232,10 @@ struct App {
     preview_id: u32,
     pdf_page: u32,
     scale: u32,
-    quick: Vec<Entry>,
+    quick: Rc<Vec<Entry>>,
     position: usize,
-    timer: Option<Timeout>,
     preview_timer: Option<Timeout>,
-    menu: String,
+    menu_at: Option<(i32, i32)>,
     code_available: Option<bool>,
     form: String,
     work: Vec<Entry>,
@@ -196,7 +256,6 @@ struct App {
     typing: String,
     last: f64,
     last_click: (String, f64),
-    checking: bool,
     folders: BTreeMap<String, (u8, u8, bool)>,
     drag: Option<(usize, usize)>,
     dragged: bool,
@@ -271,18 +330,26 @@ impl App {
         )
     }
 }
+type DriveSpace = (String, Option<(u64, u64)>);
 thread_local! {
  static APP:RefCell<App>=RefCell::new({let mut a=App::default();for p in &mut a.panes{p.tabs.push(Tab::default())}a});
  static CLOCK:ArcRwSignal<u32>=ArcRwSignal::new(0);
- static SCROLL:ArcRwSignal<u32>=ArcRwSignal::new(0);
- static DRIVES:ArcRwSignal<Vec<(String,Option<u64>)>>=ArcRwSignal::new(Vec::new());
+ static SCROLL:[ArcRwSignal<u32>;2]=std::array::from_fn(|_|ArcRwSignal::new(0));
+ static PREVIEW:ArcRwSignal<u32>=ArcRwSignal::new(0);
+ static DRIVES:ArcRwSignal<Vec<DriveSpace>>=ArcRwSignal::new(Vec::new());
+}
+fn track_preview() {
+    PREVIEW.with(|s| s.track());
+}
+fn draw_preview() {
+    PREVIEW.with(|s| s.update(|x| *x = x.wrapping_add(1)));
 }
 fn refresh_space() {
     if edit(|a| std::mem::replace(&mut a.checking_space, true)) {
         return;
     }
     spawn_local(async {
-        let result = call::<Vec<(String, Option<u64>)>>(Request::DriveSpace).await;
+        let result = call::<Vec<DriveSpace>>(Request::DriveSpace).await;
         edit(|a| a.checking_space = false);
         if let Ok(rows) = result {
             DRIVES.with(|drives| {
@@ -336,27 +403,30 @@ fn refresh() {
     load(read(|a| a.active), None, false)
 }
 fn load(i: usize, target: Option<Location>, quiet: bool) {
-    let (q, loc) = edit(|a| {
+    let navigating = target.is_some();
+    let q = edit(|a| {
         let p = &mut a.panes[i];
         p.id += 1;
         p.busy = !quiet;
-        let l = target.as_ref().unwrap_or_else(|| p.loc()).clone();
-        (
-            Query {
-                path: l.path.clone(),
-                text: l.text.clone(),
-                columns: l.mode == 2,
-                scope: l.scope,
-                sort: l.sort,
-                reverse: l.rev,
-                hidden: a.prefs.hidden,
-                system: a.prefs.system,
-                folders: a.prefs.folders,
-                id: p.id,
-                pane: i as u8,
-            },
-            l,
-        )
+        p.pending_reload = false;
+        if !quiet && p.last_error.take().as_ref() == Some(&a.message) {
+            a.message.clear();
+        }
+        p.timer = None;
+        let l = target.as_ref().unwrap_or_else(|| p.loc());
+        Query {
+            path: l.path.clone(),
+            text: l.text.clone(),
+            columns: l.mode == 2,
+            scope: l.scope,
+            sort: l.sort,
+            reverse: l.rev,
+            hidden: a.prefs.hidden,
+            system: a.prefs.system,
+            folders: a.prefs.folders,
+            id: p.id,
+            pane: i as u8,
+        }
     });
     if !quiet {
         draw()
@@ -370,8 +440,10 @@ fn load(i: usize, target: Option<Location>, quiet: bool) {
                 && target.is_none()
                 && read(|a| a.panes[i].id == id)
             {
-                change(|a| a.panes[i].rows = page.items.clone());
+                change(|a| a.panes[i].rows = Rc::new(page.items.clone()));
             }
+            page.items
+                .reserve(page.total.saturating_sub(page.items.len()));
             while page.items.len() < page.total {
                 if read(|a| a.panes[i].id != id) {
                     return Err("Cancelled".into());
@@ -385,6 +457,10 @@ fn load(i: usize, target: Option<Location>, quiet: bool) {
         if read(|a| a.panes[i].id != id) {
             return;
         }
+        if quiet && read(|a| !a.modal.is_empty() || a.drag.is_some()) {
+            edit(|a| a.panes[i].pending_reload = true);
+            return;
+        }
         edit(|a| a.panes[i].busy = false);
         let page = match result {
             Ok(v) => v,
@@ -392,24 +468,42 @@ fn load(i: usize, target: Option<Location>, quiet: bool) {
                 if target.is_none() && !quiet {
                     edit(|a| {
                         let p = &mut a.panes[i];
-                        p.rows.clear();
+                        p.rows = Default::default();
+                        p.selection = Selection::default();
                         p.loc_mut().selected.clear();
                         p.loc_mut().cursor.clear()
                     })
                 }
+                edit(|a| a.panes[i].last_error = Some(e.clone()));
                 error(e);
                 return;
             }
         };
-        if quiet && read(|a| a.panes[i].rows == page.items) {
+        if quiet
+            && read(|a| {
+                let p = &a.panes[i];
+                *p.rows == page.items
+                    && p.siblings == page.siblings
+                    && p.filters == page.filters
+                    && p.omitted == page.omitted
+            })
+        {
             return;
         }
         change(|a| {
             let p = &mut a.panes[i];
-            if target.is_some() {
+            if let Some(next) = target {
                 let tab = p.tab_mut();
-                tab.back.push(std::mem::replace(&mut tab.loc, loc.clone()));
+                let mut old = std::mem::replace(&mut tab.loc, next);
+                if old.selected.len() > 1024 {
+                    old.selected = HashSet::new();
+                }
+                if tab.back.len() >= 100 {
+                    tab.back.remove(0);
+                }
+                tab.back.push(old);
                 tab.next.clear();
+                let loc = &tab.loc;
                 if !loc.path.starts_with('@') && !a.prefs.private {
                     a.recent.retain(|s| s != &loc.path);
                     a.recent.insert(0, loc.path.clone());
@@ -417,24 +511,37 @@ fn load(i: usize, target: Option<Location>, quiet: bool) {
                     save("@recent", &a.recent)
                 }
             }
-            p.rows = page.items;
+            p.rows = Rc::new(page.items);
             p.siblings = page.siblings;
             p.omitted = page.omitted;
             p.filters = page.filters;
-            let keys: HashSet<_> = p.rows.iter().map(|e| e.path.clone()).collect();
+            p.cursor_index = p.current_index();
+            let cursor = p.cursor_index;
+            let rows = Rc::clone(&p.rows);
             let l = p.loc_mut();
-            l.selected.retain(|k| keys.contains(k));
-            if !keys.contains(&l.cursor) {
-                l.cursor.clear()
+            if !l.selected.is_empty() {
+                if l.selected.len() == 1 {
+                    l.selected.retain(|k| rows.iter().any(|e| &e.path == k));
+                } else {
+                    let keys: HashSet<_> = rows.iter().map(|e| e.path.as_str()).collect();
+                    l.selected.retain(|k| keys.contains(k.as_str()));
+                }
             }
+            if let Some(index) = cursor {
+                l.anchor = index;
+            } else {
+                l.cursor.clear();
+                l.anchor = 0;
+            }
+            p.summarize();
         });
         if read(|a| a.active == i) {
             if !quiet
                 && document()
                     .active_element()
-                    .is_none_or(|e| e.id() != "search" || target.is_some())
+                    .is_none_or(|e| e.id() != "search" || navigating)
             {
-                input("search").set_value(&loc.text);
+                read(|a| input("search").set_value(&a.loc().text));
                 focus(&format!("list{i}"))
             }
             inspect();
@@ -443,7 +550,10 @@ fn load(i: usize, target: Option<Location>, quiet: bool) {
             let id = format!("list{i}");
             if document().get_element_by_id(&id).is_some() {
                 el(&id).set_scroll_top(read(|a| a.panes[i].loc().scroll));
-                measure(i)
+                measure(i);
+                if navigating && read(|a| a.active == i && a.panes[i].current_index().is_some()) {
+                    reveal_cursor()
+                }
             }
         })
     })
@@ -454,6 +564,9 @@ fn measure(i: usize) {
         return;
     }
     let e = el(&id);
+    if e.client_width() == 0 {
+        return;
+    }
     let changed = edit(|a| {
         let p = &mut a.panes[i];
         let old = (p.width, p.height, p.loc().scroll);
@@ -463,7 +576,7 @@ fn measure(i: usize) {
         old != (p.width, p.height, p.loc().scroll)
     });
     if changed {
-        SCROLL.with(|s| s.update(|x| *x += 1))
+        SCROLL.with(|s| s[i].update(|x| *x += 1))
     }
 }
 fn inspect() {
@@ -485,14 +598,14 @@ fn fetch_preview() {
             a.preview_id,
             if a.modal == "quick" {
                 a.quick.get(a.position).cloned()
-            } else if a.prefs.info || a.loc().mode == 3 {
+            } else if (a.prefs.info && a.loc().selected.len() == 1) || a.loc().mode == 3 {
                 a.pane().current().cloned()
             } else {
                 None
             },
         )
     });
-    draw();
+    draw_preview();
     if let Some(e) = item.filter(|x| !x.dir && x.local()) {
         edit(|a| {
             let bound = a.tuning.preview_px;
@@ -526,7 +639,8 @@ fn fetch_preview() {
                             .unwrap_or_else(|s| (String::new(), s))
                     };
                     if read(|a| id == a.preview_id && matches!(a.modal.as_str(), "" | "quick")) {
-                        change(|a| a.preview = v)
+                        edit(|a| a.preview = v);
+                        draw_preview();
                     } else if v.0.starts_with("blob:") {
                         release(&v.0)
                     }
@@ -552,6 +666,7 @@ fn main() {
     leptos::mount::mount_to_body(Root);
     spawn_local(async {
         let Startup {
+            version,
             tuning,
             places,
             saved,
@@ -586,6 +701,7 @@ fn main() {
         let smart = get!("smart",BTreeMap<String,Location>);
         let folder_options = get!("folders",BTreeMap<String,(u8,u8,bool)>);
         change(|a| {
+            a.version = version;
             a.tuning = tuning;
             a.folders = folder_options;
             a.places = places;
@@ -616,6 +732,17 @@ fn main() {
                 error(format!("Незавершені операції • Pending: {count} · Ctrl+J"))
             }
         });
+        // Layout changes (planner, filters, alerts) can resize lists without a window resize.
+        let resize = Closure::<dyn FnMut()>::new(|| {
+            measure(0);
+            measure(1);
+        });
+        if let Ok(observer) = web_sys::ResizeObserver::new(resize.as_ref().unchecked_ref()) {
+            for id in ["list0", "list1"] {
+                observer.observe(&el(id));
+            }
+            resize.forget();
+        }
         let cb = Closure::new(|s: String| {
             if let Ok(paths) = serde_json::from_str::<Vec<String>>(&s) {
                 let files = paths
@@ -640,24 +767,44 @@ fn main() {
                     })
                 })
             }
-            if read(|a| {
-                !a.running
-                    && !a.checking
-                    && a.modal.is_empty()
-                    && !a.pane().busy
-                    && a.timer.is_none()
-                    && a.loc().scope != 2
-            }) {
-                let (i, id) = edit(|a| {
-                    a.checking = true;
-                    (a.active, a.pane().id)
-                });
+            for i in 0..=usize::from(read(|a| a.prefs.split)) {
+                let Some(id) = edit(|a| {
+                    let p = &mut a.panes[i];
+                    if a.running
+                        || !a.modal.is_empty()
+                        || p.checking
+                        || p.busy
+                        || p.timer.is_some()
+                        || p.loc().scope == 2
+                    {
+                        return None;
+                    }
+                    if !p.pending_reload && p.loc().path.starts_with('@') {
+                        let now = web_sys::js_sys::Date::now();
+                        if p.next_virtual_check > now {
+                            return None;
+                        }
+                        p.next_virtual_check = now + 15_000.;
+                    }
+                    p.checking = true;
+                    Some(p.id)
+                }) else {
+                    continue;
+                };
                 spawn_local(async move {
-                    let dirty = call::<bool>(Request::Changed(i as u8))
-                        .await
-                        .unwrap_or(false);
-                    edit(|a| a.checking = false);
-                    if dirty && read(|a| a.active == i && a.pane().id == id && !a.pane().busy) {
+                    let dirty = read(|a| a.panes[i].pending_reload)
+                        || call::<bool>(Request::Changed(i as u8))
+                            .await
+                            .unwrap_or(false);
+                    edit(|a| a.panes[i].checking = false);
+                    if dirty
+                        && read(|a| {
+                            a.panes[i].id == id
+                                && a.modal.is_empty()
+                                && !a.running
+                                && (i == 0 || a.prefs.split)
+                        })
+                    {
                         load(i, None, true)
                     }
                 })

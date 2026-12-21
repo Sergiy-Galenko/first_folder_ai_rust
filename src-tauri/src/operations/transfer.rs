@@ -231,7 +231,10 @@ impl Operations {
             )?;
             result.steps.push(step)
         }
-        *self.undo.lock().unwrap() = undo;
+        // A cancelled or failed transfer must not discard the last working undo plan.
+        if !undo.is_empty() {
+            *self.undo.lock().unwrap() = undo;
+        }
         Ok(result)
     }
     fn transfer(

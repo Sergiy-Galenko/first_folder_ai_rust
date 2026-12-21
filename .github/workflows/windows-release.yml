@@ -1,4 +1,4 @@
-name: Attach Windows EXE
+name: Attach Windows EXE and installer
 on:
   release:
     types: [published]
@@ -8,6 +8,7 @@ permissions:
 
 jobs:
   build:
+    if: ${{ !github.event.release.prerelease }}
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
@@ -15,15 +16,29 @@ jobs:
           persist-credentials: false
       - name: Install Trunk
         run: cargo +stable install trunk --version 0.22.2 --locked
-      - name: Build Windows application from the release tag
+      - name: Build portable EXE and NSIS installer
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        shell: pwsh
         run: |
-          trunk build --release
+          if ($env:RELEASE_TAG -cnotmatch '^v?(\d+\.\d+\.\d+)$') {
+            throw "Expected a stable release tag such as 1.2.0 or v1.2.0"
+          }
+          $version = $Matches[1]
+          npm.cmd ci
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo build --locked --release -p viter --features tauri/custom-protocol
+          @{version=$version} | ConvertTo-Json | Set-Content -Encoding utf8 release-version.json
+          npm.cmd run build -- --config "$PWD/release-version.json"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $exe = Get-Item -LiteralPath target/release/viter.exe
+          if ($exe.VersionInfo.ProductVersion -ne $version) { throw "Wrong EXE version" }
+          New-Item -ItemType Directory -Path assets
+          Copy-Item -LiteralPath $exe.FullName -Destination "assets/Viter-Files-$version-x64.exe"
+          Copy-Item -LiteralPath "target/release/bundle/nsis/Viter Files_${version}_x64-setup.exe" -Destination "assets/Viter-Files-$version-x64-setup.exe"
       - uses: actions/upload-artifact@v4
         with:
           name: windows-exe
-          path: target/release/viter.exe
+          path: assets/*.exe
           if-no-files-found: error
           retention-days: 2
 
@@ -36,10 +51,9 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: windows-exe
-      - name: Attach EXE without replacing existing files
+      - name: Attach binaries without replacing existing files
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
-        run: gh release upload "$RELEASE_TAG" viter.exe
-
+        run: gh release upload "$RELEASE_TAG" Viter-Files-*.exe

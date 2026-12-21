@@ -24,24 +24,38 @@ pub fn preview(s: &str, v: &str, bound: u32) -> Result<(String, String)> {
         }
         "jpg" | "jpeg" | "png" | "gif" | "webp" => {
             ensure!(e.size.unwrap_or_default() < 64 * 1024 * 1024, "64 MiB");
-            let reader = image::ImageReader::open(p)?.with_guessed_format()?;
-            let (w, h) = reader.into_dimensions()?;
-            ensure!(u64::from(w) * u64::from(h) <= 24_000_000, "24 MP");
-            let mut image = image::open(p)?;
-            if let Ok(mut d) = image::ImageReader::open(p)?.into_decoder() {
-                use image::ImageDecoder;
-                if let Ok(o) = d.orientation() {
-                    image.apply_orientation(o)
-                }
+            use image::{DynamicImage, ImageDecoder, ImageFormat};
+            let mut decoder = image::ImageReader::open(p)?
+                .with_guessed_format()?
+                .into_decoder()?;
+            let (w, h) = decoder.dimensions();
+            ensure!(
+                w > 0 && h > 0 && u64::from(w) * u64::from(h) <= 24_000_000,
+                "24 MP"
+            );
+            let orientation = decoder.orientation().ok();
+            let mut image = DynamicImage::from_decoder(decoder)?;
+            ensure!(entry(p)?.version == v, "Файл змінився • File changed");
+            if let Some(o) = orientation {
+                image.apply_orientation(o)
             }
+            let (w, h) = (image.width(), image.height());
             let b = bound.clamp(48, 1600);
+            let small = if w.max(h) > b {
+                image.thumbnail(b, b)
+            } else {
+                image
+            };
             let mut buf = Cursor::new(Vec::new());
-            image
-                .thumbnail(b, b)
-                .write_to(&mut buf, image::ImageFormat::Jpeg)?;
+            let (format, mime) = if small.color().has_alpha() {
+                (ImageFormat::Png, "png")
+            } else {
+                (ImageFormat::Jpeg, "jpeg")
+            };
+            small.write_to(&mut buf, format)?;
             Ok((
                 format!(
-                    "data:image/jpeg;base64,{}",
+                    "data:image/{mime};base64,{}",
                     STANDARD.encode(buf.into_inner())
                 ),
                 format!("{w} × {h}"),
@@ -168,4 +182,20 @@ pub fn media(s: &str, v: &str) -> Result<Vec<u8>> {
         "Changed"
     );
     Ok(data)
+}
+
+#[test]
+fn transparent_preview_keeps_alpha_and_does_not_enlarge() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let p = dir.path().join("alpha.png");
+    image::RgbaImage::new(12, 8).save(&p)?;
+    let e = entry(&p)?;
+    let (url, dimensions) = preview(&e.path, &e.version, 144)?;
+    assert_eq!(dimensions, "12 × 8");
+    let bytes = STANDARD.decode(url.strip_prefix("data:image/png;base64,").unwrap())?;
+    let decoded = image::load_from_memory(&bytes)?.to_rgba8();
+    assert_eq!(decoded.dimensions(), (12, 8));
+    assert_eq!(decoded.get_pixel(0, 0).0[3], 0);
+    assert!(preview(&e.path, "old", 144).is_err());
+    Ok(())
 }

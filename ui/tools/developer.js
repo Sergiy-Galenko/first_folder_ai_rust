@@ -12,38 +12,47 @@ import {
   pager,
   field,
   gitMarks,
+  codeButton,
   bridge,
   rpc,
   fail,
 } from "./base.js";
 
-let repository = "";
+let repository = "",
+  revision = 0;
 export async function refreshMarks(path) {
   if (
     !repository ||
     !(path + "\\").toLowerCase().startsWith(repository.toLowerCase() + "\\")
   )
     return;
+  const id = ++revision;
   try {
     const data = await run("Git", { path });
-    if (data.root === repository) gitMarks(data.files);
+    if (id === revision && data.root === repository) gitMarks(data.files);
   } catch {
-    gitMarks([]);
+    if (id === revision) gitMarks([]);
   }
 }
 export async function git(v) {
   const path = v.folder;
   const data = await run("Git", { path });
   if (!v.live()) return;
+  revision++;
   repository = data.root;
   gitMarks(data.files);
   const detail = box("wb-detail");
-  const log = () =>
+  let request = 0;
+  const log = () => {
+    request++;
+    list.querySelector(".on")?.classList.remove("on");
     detail.replaceChildren(
       pre(data.log || t("Ще немає комітів", "No commits yet")),
     );
-  const diff = async (file, staged) => {
+  };
+  const diff = async (file, staged, id) => {
     const text = await run("Diff", { path: file, staged });
+    if (id !== request || !v.live()) return;
     const content = pre("");
     const lines = text.split("\n");
     for (const line of lines.slice(0, 8000))
@@ -66,14 +75,21 @@ export async function git(v) {
   const list = box("wb-files");
   for (const [xy, label, file] of data.files) {
     const open = async () => {
+      list.querySelector(".on")?.classList.remove("on");
+      b.classList.add("on");
+      detail.replaceChildren(hint("Завантаження…", "Loading…"));
       if (xy === "??") {
+        const id = ++request;
         const data = await run("Text", { path: file });
+        if (id !== request || !v.live()) return;
         detail.replaceChildren(pre(data.text));
         return;
       }
       const tabs = row();
       const show = async (staged) => {
-        await diff(file, staged);
+        const id = ++request;
+        await diff(file, staged, id);
+        if (id !== request || !v.live()) return;
         detail.prepend(tabs);
       };
       if (xy[1] !== " ")
@@ -102,7 +118,7 @@ export async function git(v) {
       node("b", "", data.branch + " · " + data.files.length),
       button(t("Історія", "History"), log),
       button(t("Оновити", "Refresh"), () => v.switch("git")),
-      button("VS Code", () => run("Code", { path: data.root })),
+      codeButton(data.root),
     ),
     box("wb-split", list, detail),
   );
@@ -111,6 +127,7 @@ export async function editor(v) {
   const path = v.file;
   const data = await run("Text", { path });
   const area = node("textarea", "wb-edit");
+  area.ariaLabel = name(path);
   area.spellcheck = false;
   const bom = data.text.startsWith("\uFEFF") ? "\uFEFF" : "";
   const newline = data.text.includes("\r\n") ? "\r\n" : "\n";
@@ -145,14 +162,7 @@ export async function editor(v) {
       update();
     }
   }
-  const save = button(
-    t("Зберегти", "Save") + "  Ctrl+S",
-    async () => {
-      await commit();
-      setTimeout(update, 0);
-    },
-    "primary",
-  );
+  const save = button(t("Зберегти", "Save") + "  Ctrl+S", commit, "primary");
   area.oninput = update;
   area.onkeydown = (e) => {
     if (e.ctrlKey && e.code === "KeyS") {
@@ -166,14 +176,7 @@ export async function editor(v) {
     }
   };
   update();
-  v.set(
-    row(
-      save,
-      status,
-      button("VS Code", () => run("Code", { path })),
-    ),
-    area,
-  );
+  v.set(row(save, status, codeButton(path)), area);
   area.focus();
 }
 function tree(key, value) {
@@ -222,7 +225,9 @@ export async function json(v) {
   v.set(box("wb-tree", root));
 }
 export async function hex(v, offset = 0) {
+  const id = (v.hexRequest = (v.hexRequest || 0) + 1);
   const { bytes, size } = await run("Hex", { path: v.file, offset });
+  if (!v.live() || id !== v.hexRequest) return;
   const h = (n, width = 2) => n.toString(16).toUpperCase().padStart(width, "0");
   const lines = [];
   for (let i = 0; i < bytes.length; i += 16) {
@@ -241,6 +246,24 @@ export async function hex(v, offset = 0) {
     );
   }
   const address = field(h(offset, 8));
+  address.ariaLabel = t(
+    "Адреса у шістнадцятковій системі",
+    "Hexadecimal offset",
+  );
+  const go = button(t("Перейти", "Go"), () => {
+    const value = address.value.trim();
+    const n = parseInt(value, 16);
+    if (
+      !/^(?:0x)?[0-9a-f]+$/i.test(value) ||
+      !Number.isSafeInteger(n) ||
+      n >= Number(size)
+    )
+      throw Error(t("Некоректна адреса", "Invalid offset"));
+    return hex(v, n);
+  });
+  address.onkeydown = (e) => {
+    if (e.key === "Enter") go.click();
+  };
   v.set(
     row(
       pager(
@@ -250,12 +273,7 @@ export async function hex(v, offset = 0) {
       ),
       "0x",
       address,
-      button(t("Перейти", "Go"), () => {
-        const n = parseInt(address.value, 16);
-        if (!Number.isSafeInteger(n) || n < 0 || n >= Number(size))
-          throw Error("Offset");
-        return hex(v, n);
-      }),
+      go,
     ),
     pre(lines.join("\n")),
   );
@@ -272,6 +290,7 @@ export async function sqlite(v) {
     "wb-input",
     ...names.map((n) => node("option", "", n)),
   );
+  select.ariaLabel = t("Таблиця", "Table");
   const view = box("wb-stack");
   let token = 0;
   async function page(offset) {
@@ -317,21 +336,30 @@ export function consoleView(v) {
         timer;
       const output = pre("PowerShell  ·  " + v.folder + "\n");
       const input = field("", "PS >");
+      input.ariaLabel = t("Команда PowerShell", "PowerShell command");
       input.maxLength = 8192;
       const history = [];
-      let i = 0;
+      let i = 0,
+        sending = false;
       async function send() {
         const line = input.value;
-        if (!line.trim()) return;
-        await run("ConsoleInput", { line });
+        if (!line.trim() || sending || stopped) return;
+        sending = true;
+        try {
+          await run("ConsoleInput", { line });
+        } finally {
+          sending = false;
+        }
+        if (stopped || !v.live()) return;
         output.append("PS > " + line + "\n");
         history.push(line);
         i = history.length;
-        input.value = "";
+        if (input.value === line) input.value = "";
         input.focus();
       }
       input.onkeydown = (e) => {
-        if (e.key === "Enter") send().catch(fail);
+        if (e.key === "Enter" && !e.repeat && !e.isComposing)
+          send().catch(fail);
         if (["ArrowUp", "ArrowDown"].includes(e.key)) {
           e.preventDefault();
           i = Math.min(
@@ -366,14 +394,9 @@ export function consoleView(v) {
         if (v.live()) consoleView(v);
       }
       v.cleanup = stop;
-      v.set(
-        output,
-        row(
-          input,
-          button("↵", send, "primary"),
-          button(t("Зупинити", "Stop"), stop),
-        ),
-      );
+      const submit = button("↵", send, "primary");
+      submit.ariaLabel = submit.title = t("Виконати команду", "Run command");
+      v.set(output, row(input, submit, button(t("Зупинити", "Stop"), stop)));
       input.focus();
       poll();
     },

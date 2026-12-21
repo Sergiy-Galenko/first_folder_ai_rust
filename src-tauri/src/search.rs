@@ -4,14 +4,19 @@ use contracts::Entry;
 use regex::Regex;
 use std::sync::LazyLock;
 pub fn fold(s: &str) -> String {
-    s.to_lowercase().replace(['’', 'ʼ', '‘'], "'")
+    let lower = s.to_lowercase();
+    if lower.contains(['’', 'ʼ', '‘']) {
+        lower.replace(['’', 'ʼ', '‘'], "'")
+    } else {
+        lower
+    }
 }
 #[derive(Debug)]
 enum Rule {
     Name(String),
     Ext(Vec<String>),
     Kind(String),
-    Size(char, u64),
+    Size(std::ops::RangeInclusive<u64>),
     Date(bool, NaiveDate, NaiveDate),
     Tag(String),
     Shot,
@@ -29,11 +34,12 @@ fn date(s: &str) -> Result<NaiveDate> {
     Ok(NaiveDate::parse_from_str(s, "%Y-%m-%d")?)
 }
 fn size(s: &str) -> Result<Rule> {
-    let op = s.chars().next().unwrap_or('=');
-    let body = s
-        .trim_start_matches(['>', '<', '='])
-        .replace(',', ".")
-        .replace(' ', "");
+    let s = s.trim();
+    let op = [">=", "<=", ">", "<", "="]
+        .into_iter()
+        .find(|&op| s.starts_with(op))
+        .unwrap_or("");
+    let body = s[op.len()..].replace(',', ".").replace(' ', "");
     let n = body.find(char::is_alphabetic).unwrap_or(body.len());
     let scale = match &body[n..] {
         "" | "b" | "б" => 1,
@@ -47,7 +53,17 @@ fn size(s: &str) -> Result<Rule> {
     };
     let x = body[..n].parse::<f64>()? * scale as f64;
     ensure!(x.is_finite() && x >= 0. && x < u64::MAX as f64, "Size");
-    Ok(Rule::Size(op, x as u64))
+    // A decimal threshold may fall between two whole-byte file sizes.
+    let floor = x as u64;
+    let ceil = x.ceil() as u64;
+    Ok(Rule::Size(match op {
+        ">" => floor + 1..=u64::MAX,
+        ">=" => ceil..=u64::MAX,
+        "<" if ceil == 0 => std::ops::RangeInclusive::new(1, 0),
+        "<" => 0..=ceil - 1,
+        "<=" => 0..=floor,
+        _ => ceil..=floor,
+    }))
 }
 impl Search {
     pub fn parse(input: &str, today: NaiveDate) -> Result<Self> {
@@ -59,30 +75,36 @@ impl Search {
         for token in TOKENS.find_iter(input).map(|m| m.as_str()) {
             out.chips.push(token.to_owned());
             let neg = token.starts_with('-');
-            let original = token.trim_start_matches('-').replace('"', "");
+            let raw = token.strip_prefix('-').unwrap_or(token);
+            let original = raw.replace('"', "");
             let value = fold(&original);
             let s = value.as_str();
             let parts: Vec<_> = s.split_whitespace().collect();
-            let rule = if token.starts_with('"') {
+            let rule = if raw.starts_with('"') {
                 Rule::Name(value)
             } else if s.starts_with("in:") {
                 ensure!(!neg && out.root.is_none(), "in:");
                 out.root = Some(original[3..].to_owned());
                 continue;
-            } else if s.starts_with("за останні ") || s.starts_with("last ") {
-                let n = parts[parts.len() - 2].parse::<u64>()?;
+            } else if let ["за", "останні", count, _] | ["last", count, "days"] = parts.as_slice()
+            {
+                let n = count.parse::<u64>()?;
                 ensure!((1..=36500).contains(&n), "1–36500");
                 Rule::Date(false, today - Days::new(n - 1), today)
-            } else if s.starts_with("за ") && parts.len() == 3 {
-                let Some(m)="січень лютий березень квітень травень червень липень серпень вересень жовтень листопад грудень".split_whitespace().position(|x|x==parts[1]) else{out.rules.push((neg,Rule::Name(value)));continue};
-                let start = date(&format!("{}-{:02}-01", parts[2], m + 1))?;
+            } else if let ["за", month, year] = parts.as_slice() {
+                let months = "січень лютий березень квітень травень червень липень серпень вересень жовтень листопад грудень";
+                let Some(m) = months.split_whitespace().position(|x| x == *month) else {
+                    out.rules.push((neg, Rule::Name(value)));
+                    continue;
+                };
+                let start = date(&format!("{year}-{:02}-01", m + 1))?;
                 Rule::Date(false, start, start + chrono::Months::new(1) - Days::new(1))
             } else if let Some(x) = s.strip_prefix("size:") {
                 size(x)?
-            } else if ["понад ", "over ", "менше ", "under "]
-                .iter()
-                .any(|x| s.starts_with(x))
-            {
+            } else if matches!(
+                parts.as_slice(),
+                ["понад" | "over" | "менше" | "under", _, ..]
+            ) {
                 size(&format!(
                     "{}{}",
                     if matches!(parts[0], "понад" | "over") {
@@ -97,12 +119,18 @@ impl Search {
                 .or_else(|| s.strip_prefix("created:"))
             {
                 let (a, b) = x.split_once("..").unwrap_or((x, x));
+                let (a, b) = (date(a)?, date(b)?);
                 ensure!(a <= b, "Date");
-                Rule::Date(s.starts_with("created:"), date(a)?, date(b)?)
+                Rule::Date(s.starts_with("created:"), a, b)
             } else if let Some(x) = s.strip_prefix("ext:") {
-                ensure!(!x.is_empty(), "ext:pdf");
-                Rule::Ext(x.split(',').map(String::from).collect())
+                let exts: Vec<_> = x
+                    .split(',')
+                    .map(|ext| ext.trim().trim_start_matches('.').to_owned())
+                    .collect();
+                ensure!(exts.iter().all(|s| !s.is_empty()), "ext:pdf");
+                Rule::Ext(exts)
             } else if let Some(x) = s.strip_prefix("tag:") {
+                ensure!(!x.trim().is_empty(), "tag:Архів");
                 Rule::Tag(x.into())
             } else if let Some(x) = s.strip_prefix("kind:") {
                 Rule::Kind(
@@ -132,40 +160,47 @@ impl Search {
         Ok(out)
     }
     pub fn trigram(&self) -> Option<String> {
-        self.rules.iter().find_map(|r| match r {
-            (false, Rule::Name(n)) if n.chars().count() >= 3 => {
-                Some(format!("\"{}\"", n.replace('"', "\"\"")))
-            }
-            _ => None,
-        })
+        self.rules
+            .iter()
+            .filter_map(|r| match r {
+                (false, Rule::Name(n)) if n.chars().count() >= 3 => Some(n),
+                _ => None,
+            })
+            .max_by_key(|name| name.len())
+            .map(|n| format!("\"{}\"", n.replace('"', "\"\"")))
     }
+    #[cfg(test)]
     pub fn matches(&self, e: &Entry) -> bool {
-        self.rules.iter().all(|(neg, r)| {
+        self.matching_name(e).is_some()
+    }
+    // Retain one normalized name for all name filters, ranking and natural sorting.
+    pub fn matching_name(&self, e: &Entry) -> Option<String> {
+        let mut name = None;
+        let matched = self.rules.iter().all(|(neg, r)| {
             *neg != match r {
-                Rule::Name(n) => fold(&e.name).contains(n),
-                Rule::Ext(v) => v.contains(&e.ext),
+                Rule::Name(n) => name.get_or_insert_with(|| fold(&e.name)).contains(n),
+                Rule::Ext(v) => !e.dir && v.contains(&e.ext),
                 Rule::Kind(k) => e.kind() == k,
-                Rule::Size(op, b) => e.size.is_some_and(|n| match op {
-                    '>' => n > *b,
-                    '<' => n < *b,
-                    _ => n == *b,
-                }),
+                Rule::Size(range) => e.size.is_some_and(|n| range.contains(&n)),
                 Rule::Date(c, a, b) => if *c { &e.created } else { &e.modified }
                     .get(..10)
                     .and_then(|s| date(s).ok())
                     .is_some_and(|d| (*a..=*b).contains(&d)),
                 Rule::Tag(t) => e.tags.split(',').any(|s| fold(s.trim()) == *t),
-                Rule::Shot => ["скриншот", "знімок екрана", "screenshot", "знімки екрана"]
-                    .iter()
-                    .any(|x| fold(&e.path).contains(x)),
+                Rule::Shot => {
+                    let path = fold(&e.path);
+                    ["скриншот", "знімок екрана", "screenshot", "знімки екрана"]
+                        .iter()
+                        .any(|x| path.contains(x))
+                }
             }
-        })
+        });
+        matched.then(|| name.unwrap_or_else(|| fold(&e.name)))
     }
-    pub fn rank(&self, e: &Entry) -> u8 {
+    pub fn rank(&self, n: &str) -> u8 {
         for (neg, r) in &self.rules {
             if let (false, Rule::Name(s)) = (neg, r) {
-                let n = fold(&e.name);
-                return if n == *s {
+                return if n == s {
                     0
                 } else if n.starts_with(s) {
                     1
@@ -182,6 +217,46 @@ impl Search {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn inclusive_size_filters_and_extensions() {
+        let parse = |s| Search::parse(s, date("2026-12-14").unwrap());
+        let mut e = Entry {
+            name: "Data.PDF".into(),
+            ext: "pdf".into(),
+            size: Some(1024),
+            ..Default::default()
+        };
+        assert!(
+            parse("size:>=1KiB size:<=1024 ext:.PDF")
+                .unwrap()
+                .matches(&e)
+        );
+        assert!(!parse("size:>1KiB").unwrap().matches(&e));
+        assert!(!parse("size:<1024").unwrap().matches(&e));
+        assert!(parse("size:<1024.5").unwrap().matches(&e));
+        assert!(!parse("size:>=1024.5").unwrap().matches(&e));
+        assert!(parse("size:>>1").is_err());
+        assert!(parse("tag:").is_err());
+        e.size = Some(0);
+        assert!(!parse("size:<0").unwrap().matches(&e));
+        e.dir = true;
+        assert!(!parse("ext:pdf").unwrap().matches(&e));
+    }
+
+    #[test]
+    fn negative_quoted_terms_are_literal_names() {
+        let parse = |s| Search::parse(s, date("2026-12-14").unwrap()).unwrap();
+        let entry = Entry {
+            name: "Звіт за пам’ять.txt".into(),
+            modified: "2026-12-14".into(),
+            ..Default::default()
+        };
+        assert!(parse("звіт пам'ять за   останні   2 дні").matches(&entry));
+        assert!(!parse(r#"звіт -"пам'ять""#).matches(&entry));
+        assert!(parse(r#"-"last " -"today""#).matches(&entry));
+        assert!(parse("last\t2 days").matches(&entry));
+    }
+
     #[test]
     fn examples() {
         let q = |s| Search::parse(s, date("2026-12-14").unwrap()).unwrap();

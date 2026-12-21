@@ -144,15 +144,16 @@ pub fn settings(a: &App) -> AnyView {
         .memory_mib
         .map(|n| format!("{:.1} GiB", n as f64 / 1024.))
         .unwrap_or_else(|| "—".into());
-    let switch = |key: &str, label: &str, on: bool| view! {<button class="option" data-act=format!("opt:{key}")>{a.tr(label).to_string()}<span class:on=on></span></button>};
-    let slider = |k: &'static str, l: &str, v: i32, min: i32, max: i32, step: i32| view! {<label>{a.tr(l).to_owned()}<input type="range" data-option=k min=min max=max step=step value=v/></label>};
+    let switch = |key: &str, label: &str, on: bool| view! {<button class="option" role="switch" aria-checked=on.to_string() data-act=format!("opt:{key}")>{a.tr(label).to_string()}<span class:on=on></span></button>};
+    let slider = |k: &'static str, l: &str, v: i32, min: i32, max: i32, step: i32| view! {<label>{a.tr(l).to_owned()}<output>{format!("{v} px")}</output><input type="range" data-option=k min=min max=max step=step value=v/></label>};
     view!{
  <section class="settings">
- <input id="find-setting" type="search" placeholder=a.tr("Знайти параметр|Find setting").to_owned() on:input=move |_|{
+ <input id="find-setting" type="search" aria-label=a.tr("Знайти параметр|Find setting").to_owned() placeholder=a.tr("Знайти параметр|Find setting").to_owned() on:input=move |_|{
  let s=input("find-setting").value().to_lowercase();
  if let Ok(list)=document().query_selector_all("section.settings button,section.settings label"){for i in 0..list.length(){let node=list.item(i).unwrap().unchecked_into::<web_sys::HtmlElement>();node.set_hidden(!node.text_content().unwrap_or_default().to_lowercase().contains(&s))}}
  }/>
  <div class="group">{["Мінімальний|Minimal","Розробка|Development","Фото|Photo","Документи|Documents"].iter().enumerate().map(|(i,s)|btn(&format!("profile:{i}"),"",a.tr(s),true)).collect_view()}</div>
+ <div class="line update-settings"><strong>{format!("Viter Files  {}",a.version)}</strong><div class="grow"></div>{updates::button(a)}</div>
  <details class="auto-tuning">
  <summary>{a.tr("Автоналаштування ПК|Automatic PC tuning").to_owned()}<strong>{mode.to_owned()}</strong></summary>
  <div>{format!("CPU × {}  ·  RAM {}  ·  DPI {}%",hw.threads,ram,hw.scale_percent)}</div>

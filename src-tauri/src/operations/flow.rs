@@ -98,11 +98,17 @@ fn add_missing(
         }
         let to = guarded(&dst.join(p.strip_prefix(src)?))?;
         if exists(&to)? {
+            let other = entry(&to)?;
+            let mismatch = e.dir != other.dir || !other.local();
+            // A file at the destination blocks this entire source subtree. Descending
+            // would queue impossible writes below that file, including in reverse sync.
+            if mismatch && e.dir {
+                walk.skip_current_dir();
+            }
             if report
-                && (e.dir != to.is_dir()
+                && (mismatch
                     || (!e.dir
-                        && (e.size != entry(&to)?.size
-                            || analysis::hash(p)? != analysis::hash(&to)?)))
+                        && (e.size != other.size || analysis::hash(p)? != analysis::hash(&to)?)))
             {
                 conflicts.push(e.path);
             }

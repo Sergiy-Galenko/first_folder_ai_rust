@@ -174,11 +174,15 @@ pub fn guarded(p: &Path) -> Result<PathBuf> {
 }
 
 pub fn available(dir: &Path) -> Result<u64> {
+    Ok(capacity(dir)?.0)
+}
+pub fn capacity(dir: &Path) -> Result<(u64, u64)> {
+    let mut total = 0;
     let p = HSTRING::from(dir.as_os_str());
     let mut n = 0;
     // SAFETY: the output points to an initialized local and p survives the call.
-    unsafe { GetDiskFreeSpaceExW(&p, Some(&mut n), None, None)? }
-    Ok(n)
+    unsafe { GetDiskFreeSpaceExW(&p, Some(&mut n), Some(&mut total), None)? }
+    Ok((n, total))
 }
 pub fn clipboard(items: Option<(Vec<Entry>, bool)>) -> Result<(Vec<Entry>, bool)> {
     use clipboard_win::{Clipboard, raw};

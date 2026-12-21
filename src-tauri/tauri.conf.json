@@ -1,7 +1,7 @@
 {
   "productName": "Viter Files",
   "identifier": "ua.viter.files",
-  "version": "0.1.0",
+  "version": "1.1.2",
   "build": {
     "beforeDevCommand": "trunk serve",
     "devUrl": "http://localhost:1420",

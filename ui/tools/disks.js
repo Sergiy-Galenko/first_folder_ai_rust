@@ -50,8 +50,9 @@ export async function sample() {
       button("×", () => msg.remove()),
     );
     msg.setAttribute("role", "alert");
-    document.querySelector("main").append(msg);
-    setTimeout(() => msg.remove(), 18000);
+    msg.querySelector("button").ariaLabel = t("Закрити", "Dismiss");
+    document.querySelector("#disk-alerts").append(msg);
+    setTimeout(() => msg.remove(), 8000);
   }
 }
 function metric(label, value) {

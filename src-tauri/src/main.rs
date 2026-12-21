@@ -11,6 +11,7 @@ mod render_tests;
 mod search;
 mod tools;
 mod tuning;
+mod updates;
 use anyhow::{Result, ensure};
 use contracts::*;
 use rusqlite::{OptionalExtension, params};
@@ -23,9 +24,10 @@ use tauri::Manager;
 #[derive(Default)]
 struct State {
     tools: tools::Workbench,
+    updates: updates::Updater,
     db: Mutex<Option<rusqlite::Connection>>,
     latest: [AtomicU32; 2],
-    lists: [Mutex<Listing>; 2],
+    lists: [Mutex<Option<Pages>>; 2],
     watch: [Mutex<Option<platform::Watch>>; 2],
     ops: operations::Operations,
     tuning: Tuning,
@@ -39,18 +41,114 @@ impl State {
             .unwrap_or_else(|| self.decoders[0].lock().unwrap_or_else(|e| e.into_inner()))
     }
 }
-fn page(l: &Listing, offset: usize, limit: usize) -> Listing {
-    Listing {
-        items: l.items.iter().skip(offset).take(limit).cloned().collect(),
-        total: l.total,
-        omitted: l.omitted,
-        filters: l.filters.clone(),
-        siblings: if offset == 0 {
-            l.siblings.clone()
-        } else {
-            vec![]
-        },
-        id: l.id,
+// Pages travel in order. Transfer ownership instead of keeping a second full
+// directory snapshot after the WebView has consumed it.
+struct Pages {
+    meta: Listing,
+    remaining: std::vec::IntoIter<Entry>,
+}
+impl Pages {
+    fn new(mut listing: Listing) -> Self {
+        let remaining = std::mem::take(&mut listing.items).into_iter();
+        Self {
+            meta: listing,
+            remaining,
+        }
+    }
+    fn take(&mut self, limit: usize) -> Listing {
+        Listing {
+            items: self.remaining.by_ref().take(limit).collect(),
+            total: self.meta.total,
+            omitted: self.meta.omitted,
+            filters: std::mem::take(&mut self.meta.filters),
+            siblings: std::mem::take(&mut self.meta.siblings),
+            id: self.meta.id,
+        }
+    }
+    fn next(slot: &mut Option<Self>, id: u32, start: usize, limit: usize) -> Result<Listing> {
+        let pages = slot.as_mut().ok_or_else(|| anyhow::anyhow!("Cancelled"))?;
+        ensure!(
+            pages.meta.id == id
+                && pages.meta.total.checked_sub(pages.remaining.len()) == Some(start),
+            "Cancelled"
+        );
+        let result = pages.take(limit);
+        if pages.remaining.len() == 0 {
+            *slot = None;
+        }
+        Ok(result)
+    }
+}
+#[test]
+fn page_sequence_and_release() {
+    let mut pending = Some(Pages::new(Listing {
+        id: 4,
+        total: 3,
+        items: (0..3)
+            .map(|i| Entry {
+                name: i.to_string(),
+                ..Default::default()
+            })
+            .collect(),
+        filters: vec!["test".into()],
+        ..Default::default()
+    }));
+    let first = Pages::next(&mut pending, 4, 0, 2).unwrap();
+    assert_eq!(first.filters, ["test"]);
+    assert_eq!(first.items.len(), 2);
+    assert!(Pages::next(&mut pending, 3, 2, 2).is_err());
+    assert!(Pages::next(&mut pending, 4, 0, 2).is_err());
+    let last = Pages::next(&mut pending, 4, 2, 2).unwrap();
+    assert_eq!(last.items[0].name, "2");
+    assert!(last.filters.is_empty() && pending.is_none());
+}
+
+fn listing(state: &State, q: Query) -> Result<Listing> {
+    let i = q.pane as usize;
+    ensure!(i < 2, "Pane");
+    let latest = &state.latest[i];
+    {
+        let mut slot = state.lists[i].lock().unwrap();
+        ensure!(
+            latest.fetch_max(q.id, Ordering::Relaxed) <= q.id,
+            "Cancelled"
+        );
+        *slot = None;
+    }
+    let watch = platform::Watch::new(&q);
+    let result = catalog::list_shared(&state.db, q, latest)?;
+    let mut slot = state.lists[i].lock().unwrap();
+    let id = result.id;
+    ensure!(latest.load(Ordering::Relaxed) == id, "Cancelled");
+    *state.watch[i].lock().unwrap() = watch;
+    *slot = Some(Pages::new(result));
+    Pages::next(&mut slot, id, 0, state.tuning.page_size.min(512))
+}
+
+// Large responses bypass the intermediate serde_json::Value tree.
+fn response(app: tauri::AppHandle, r: Request) -> Result<String> {
+    let state = app.state::<State>();
+    match r {
+        Request::List(q) => Ok(serde_json::to_string(&listing(&state, q)?)?),
+        Request::Page(i, id, start) => {
+            ensure!(i < 2, "Pane");
+            let page = Pages::next(
+                &mut state.lists[i as usize].lock().unwrap(),
+                id,
+                start,
+                state.tuning.page_size,
+            )?;
+            Ok(serde_json::to_string(&page)?)
+        }
+        Request::Pdf(s, v, i) => {
+            let _guard = state.decoder();
+            Ok(serde_json::to_string(&preview::pdf(&s, &v, i)?)?)
+        }
+        Request::Preview(s, v, b) => {
+            let _guard = state.decoder();
+            Ok(serde_json::to_string(&preview::preview(&s, &v, b)?)?)
+        }
+        rest => Ok(handle(app, rest)?.to_string()),
     }
 }
 fn handle(app: tauri::AppHandle, r: Request) -> Result<Value> {
@@ -58,7 +156,26 @@ fn handle(app: tauri::AppHandle, r: Request) -> Result<Value> {
     let db = || state.db.lock().unwrap();
     Ok(match r {
         Request::Tool(command) => state.tools.execute(command, &state.db, &state.ops)?,
+        Request::CheckUpdate => json!(updates::check(&app.package_info().version)?),
+        Request::DownloadUpdate { version, sha256 } => {
+            let downloads = fixture()
+                .map(|p| p.join("Files"))
+                .or_else(dirs::download_dir)
+                .ok_or_else(|| anyhow::anyhow!("Downloads unavailable"))?;
+            json!(state.updates.download(
+                &app.package_info().version,
+                &version,
+                &sha256,
+                &downloads
+            )?)
+        }
+        Request::UpdateProgress => json!(state.updates.progress()),
+        Request::CancelUpdate => {
+            state.updates.cancel();
+            Value::Null
+        }
         Request::Startup => json!(Startup {
+            version: app.package_info().version.to_string(),
             tuning: state.tuning,
             saved: tuning::saved(db().as_ref().unwrap())?,
             places: fixture()
@@ -68,7 +185,7 @@ fn handle(app: tauri::AppHandle, r: Request) -> Result<Value> {
         Request::DriveSpace => json!(
             platform::drives()
                 .map(|root| {
-                    let free = platform::available(std::path::Path::new(&root)).ok();
+                    let free = platform::capacity(std::path::Path::new(&root)).ok();
                     (root, free)
                 })
                 .collect::<Vec<_>>()
@@ -99,14 +216,6 @@ fn handle(app: tauri::AppHandle, r: Request) -> Result<Value> {
             platform::launch(&s, true)?;
             Value::Null
         }
-        Request::Pdf(s, v, i) => {
-            let _guard = state.decoder();
-            json!(preview::pdf(&s, &v, i)?)
-        }
-        Request::Preview(s, v, b) => {
-            let _guard = state.decoder();
-            json!(preview::preview(&s, &v, b)?)
-        }
         Request::Changed(i) => {
             ensure!(i < 2, "Pane");
             json!(
@@ -116,28 +225,6 @@ fn handle(app: tauri::AppHandle, r: Request) -> Result<Value> {
                     .as_ref()
                     .is_none_or(platform::Watch::changed)
             )
-        }
-        Request::List(q) => {
-            let i = q.pane as usize;
-            ensure!(i < 2, "Pane");
-            let latest = &state.latest[i];
-            ensure!(
-                latest.fetch_max(q.id, Ordering::Relaxed) <= q.id,
-                "Cancelled"
-            );
-            let watch = platform::Watch::new(&q);
-            let result = catalog::list(db().as_ref().unwrap(), q, latest)?;
-            ensure!(latest.load(Ordering::Relaxed) == result.id, "Cancelled");
-            *state.watch[i].lock().unwrap() = watch;
-            let first = page(&result, 0, state.tuning.page_size.min(512));
-            *state.lists[i].lock().unwrap() = result;
-            json!(first)
-        }
-        Request::Page(i, id, start) => {
-            ensure!(i < 2, "Pane");
-            let l = state.lists[i as usize].lock().unwrap();
-            ensure!(l.id == id, "Cancelled");
-            json!(page(&l, start, state.tuning.page_size))
         }
         Request::Load(k) => json!(
             db().as_ref()
@@ -201,13 +288,9 @@ async fn request(window: tauri::WebviewWindow, payload: String) -> Result<String
     authorize(&window)?;
     let r = serde_json::from_str(&payload).map_err(|e| e.to_string())?;
     let app = window.app_handle().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        handle(app, r)
-            .map(|x| x.to_string())
-            .map_err(|e| e.to_string())
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || response(app, r).map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| e.to_string())?
 }
 fn fixture() -> Option<std::path::PathBuf> {
     let dir = std::path::PathBuf::from(std::env::var_os("VITER_FIXTURE")?);

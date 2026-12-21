@@ -1,6 +1,6 @@
 #workbench[open] {
   display: grid;
-  grid-template-columns: clamp(124px, 16vw, 185px) minmax(0, 1fr);
+  grid-template-columns: clamp(174px, 18vw, 204px) minmax(0, 1fr);
   width: min(1140px, 95vw);
   height: min(780px, 91vh);
   font: inherit;
@@ -28,6 +28,9 @@
   color: var(--text);
   flex: none;
   width: 100%;
+}
+.flow-label:has(input[type="number"]) {
+  flex: 0 0 100px;
 }
 .flow-progress {
   width: 100%;
@@ -60,8 +63,9 @@
 }
 @media (max-width: 950px) {
   #workbench .wb-rail button {
-    font-size: 12px;
-    padding: 0 3px;
+    font-size: 13px;
+    padding: 0 7px;
+    gap: 7px;
   }
   #queue-tool {
     font-size: 0;
@@ -74,23 +78,64 @@
 #workbench button {
   text-align: left;
 }
+#workbench button[aria-busy="true"] {
+  cursor: progress;
+}
 #workbench .wb-rail {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
   padding: 14px 10px;
   background: var(--sidebar);
   border-right: 1px solid var(--divider);
   overflow: auto;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
 }
 .wb-rail small {
-  margin: 12px 10px 5px;
+  margin: 12px 10px 4px;
+  font-size: 12px;
   color: var(--muted);
   font-weight: 600;
+}
+.wb-rail small:first-child {
+  margin-top: 1px;
 }
 .wb-rail button {
   justify-content: flex-start;
   padding: 0 10px;
+  gap: 10px;
+  flex: none;
+  min-height: 33px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.wb-rail button i {
+  width: 16px;
+  height: 16px;
+  color: var(--muted);
+}
+.wb-rail button.on {
+  font-weight: 600;
+}
+.wb-rail button.on i {
+  color: var(--accent);
+}
+.wb-rail button.wb-code-link {
+  margin-top: auto;
+  color: var(--muted);
+}
+@media (max-height: 815px) {
+  #workbench .wb-rail {
+    gap: 1px;
+    padding: 10px 8px;
+  }
+  .wb-rail button {
+    min-height: 30px;
+  }
+  .wb-rail small:not(:first-child) {
+    margin-top: 7px;
+  }
 }
 .wb-main,
 .wb-stack,
@@ -127,6 +172,7 @@
   border-bottom: 1px solid var(--divider);
   flex-wrap: nowrap;
   gap: 14px;
+  flex: none;
 }
 .wb-head strong {
   font-size: 18px;
@@ -153,6 +199,7 @@
   flex: 1;
   direction: rtl;
   text-align: left;
+  user-select: text;
 }
 .wb-row button:not(.primary):not(.on),
 .wb-head button:hover,
@@ -164,15 +211,28 @@
 }
 #workbench .wb-input,
 .wb-edit {
-  font:
-    14px/1.6 Consolas,
-    monospace;
+  font: inherit;
+  font-size: max(13px, var(--font, 14px));
+  line-height: 1.5;
   background: var(--inspector);
   border: 1px solid var(--divider);
   border-radius: 8px;
-  color: inherit;
+  color: var(--text);
   padding: 6px 10px;
   min-width: 0;
+}
+#workbench .wb-edit {
+  font:
+    14px/1.6 "Cascadia Mono",
+    Consolas,
+    monospace;
+}
+#workbench :is(.wb-edit, .wb-input):focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -1px;
+}
+#workbench .wb-input:user-invalid {
+  border-color: var(--danger);
 }
 .wb-input {
   flex: 1;
@@ -269,6 +329,10 @@
   max-height: 100px;
   overflow: auto;
   flex: none;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--danger) 10%, var(--canvas));
+  user-select: text;
 }
 .wb-tree,
 .wb-scroll {
@@ -312,6 +376,29 @@
   background: var(--inspector);
   color: var(--muted);
   z-index: 1;
+  font-weight: 600;
+}
+.wb-file-label b {
+  font-weight: 600;
+}
+.wb-file-label small {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+  margin-top: 2px;
+}
+.wb-table :is(td, th):has(input[type="checkbox"]) {
+  width: 36px;
+  text-align: center;
+}
+.wb-table input[type="checkbox"] {
+  cursor: pointer;
+}
+.wb-table tr:has(input:disabled) td {
+  color: var(--danger);
+}
+.wb-table tr:has(input:enabled:not(:checked)) td {
+  color: var(--muted);
 }
 .wb-table tr:hover {
   background: var(--hover);
@@ -381,18 +468,20 @@
   height: 100px;
   display: block;
 }
-.wb-warning {
-  position: fixed;
-  right: 22px;
-  bottom: 44px;
-  background: var(--elevated);
-  color: var(--danger);
-  border: 1px solid var(--divider);
-  box-shadow: 0 8px 22px #0002;
-  z-index: 999;
-  padding: 8px 14px;
-  border-radius: 12px;
+#disk-alerts {
+  flex: none;
+  max-height: 78px;
+  overflow: auto;
 }
+.wb-warning {
+  background: color-mix(in srgb, var(--danger) 6%, var(--canvas));
+  color: var(--danger);
+  border-top: 1px solid var(--divider);
+  padding: 3px 16px 3px 22px;
+  font-size: 13px;
+  justify-content: space-between;
+}
+.wb-warning button { min-height: 26px; }
 @media (max-width: 800px) {
   .wb-main {
     padding: 0 10px 10px;

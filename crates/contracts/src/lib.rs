@@ -28,8 +28,21 @@ pub struct Tuning {
     pub watch_ms: u32,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct UpdateInfo {
+    pub version: String,
+    pub newer: bool,
+    pub files: Vec<UpdateFile>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct UpdateFile {
+    pub installer: bool,
+    pub size: u64,
+    pub sha256: String,
+}
 #[derive(Serialize, Deserialize)]
 pub struct Startup {
+    pub version: String,
     pub tuning: Tuning,
     pub places: Vec<(String, String)>,
     pub saved: std::collections::BTreeMap<String, String>,
@@ -159,6 +172,10 @@ pub enum Request {
     Tool(Tool),
     Pdf(String, String, u32),
     Startup,
+    CheckUpdate,
+    DownloadUpdate { version: String, sha256: String },
+    UpdateProgress,
+    CancelUpdate,
     DriveSpace,
     Changed(u8),
     List(Query),

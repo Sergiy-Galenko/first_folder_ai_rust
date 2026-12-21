@@ -10,6 +10,7 @@ import {
   hint,
   pre,
   table,
+  pager,
   rpc,
   flow,
   size,
@@ -18,6 +19,15 @@ import {
   name,
 } from "./base.js";
 const join = (p, s) => p.replace(/\\+$/, "") + "\\" + s;
+function fileLabel(path) {
+  if (!path) return "—";
+  const file = name(path);
+  const folder = path.slice(0, path.length - file.length);
+  const label = box("wb-file-label", node("b", "", file));
+  if (folder) label.append(node("small", "", folder));
+  label.title = path;
+  return label;
+}
 const get = (k) => rpc({ Load: k });
 const set = (k, value) => rpc({ Save: [k, JSON.stringify(value)] });
 export function select(items) {
@@ -46,26 +56,75 @@ function summary(p) {
       errors.map((s) => s.source.name + " · " + s.error).join("\n"),
   );
 }
+// A result belongs to the exact field values that produced it. Never show a
+// delayed Apply button after a new request, an edit or a change of tool.
+export function previewArea(v) {
+  const result = box("wb-stack");
+  let revision = 0;
+  const clear = () => {
+    revision++;
+    result.replaceChildren();
+  };
+  const render = async (request) => {
+    const id = ++revision;
+    const current = () => id === revision && v.live();
+    result.replaceChildren(hint("Перевірка…", "Checking…"));
+    try {
+      const view = await request(current);
+      if (current()) result.replaceChildren(...(view ? [view] : []));
+    } catch (e) {
+      if (!current()) return;
+      result.replaceChildren();
+      fail(e);
+    }
+  };
+  return { result, clear, render };
+}
+
 export function review(v, plan, extra = []) {
   const { steps, id, action } = plan;
   const out = box("wb-stack");
   if (!steps.length)
     return box("wb-stack", hint("Немає змін", "No changes"), ...extra);
   const skip = new Set();
+  steps.forEach((s, i) => {
+    if (s.error) skip.add(i);
+  });
+  const valid = steps.length - skip.size;
+  const count = node("span", "wb-hint");
+  count.setAttribute("role", "status");
+  const all = node("input", "");
+  all.type = "checkbox";
+  all.disabled = !valid;
+  all.ariaLabel = all.title = t(
+    "Вибрати всі доступні зміни на всіх сторінках",
+    "Select all available changes on every page",
+  );
+  function update() {
+    const n = steps.length - skip.size;
+    all.checked = n > 0 && n === valid;
+    all.indeterminate = n > 0 && n < valid;
+    count.textContent = t("Вибрано ", "Selected ") + n + " / " + steps.length;
+    apply.disabled = n === 0;
+  }
   const apply = button(
     t("Застосувати", "Apply"),
     async () => {
-      if (skip.size === steps.length) return;
+      if (skip.size === steps.length || v.busy) return;
       const pending = rpc({ Run: [id, [...skip]] });
       if (action === "copy") {
-        await v.switch("queue");
-        pending
-          .then((p) => {
-            bridge();
-            const status = $("#flow-result");
-            if (status) status.replaceChildren(summary(p));
-          })
-          .catch(fail);
+        const [outcome] = await Promise.all([
+          pending.then(
+            (report) => ({ report }),
+            (error) => ({ error }),
+          ),
+          v.switch("queue"),
+        ]);
+        const status = $("#flow-result");
+        if (outcome.report) {
+          bridge();
+          if (status) status.replaceChildren(summary(outcome.report));
+        } else if (status || v.live()) fail(outcome.error);
       } else {
         v.busy = true;
         try {
@@ -79,41 +138,69 @@ export function review(v, plan, extra = []) {
     },
     "primary",
   );
-  const data = steps.map((s, i) => {
-    const [choice] = checked("", !s.error);
-    if (s.error) {
-      skip.add(i);
-      choice.disabled = true;
-    }
-    choice.onchange = () => {
-      if (choice.checked) skip.delete(i);
-      else skip.add(i);
-      apply.disabled = skip.size === steps.length;
-    };
-    return [
-      choice,
-      s.source.path || "—",
-      s.dest,
-      s.error || (s.conflict ? t("Нова назва", "New name") : "✓"),
-    ];
-  });
-  apply.disabled = skip.size === steps.length;
-  out.append(
-    row(apply, t("Перевірте зміни", "Review changes") + " · " + steps.length),
-    ...extra,
-    table(
+  const pageSize = 100;
+  const pages = box("wb-stack");
+  let offset = 0;
+  function page(start) {
+    offset = start;
+    const end = Math.min(start + pageSize, steps.length);
+    const data = steps.slice(start, end).map((s, j) => {
+      const i = start + j;
+      const choice = node("input", "");
+      choice.type = "checkbox";
+      choice.ariaLabel = (s.source.name || s.source.path) + " → " + s.dest;
+      choice.checked = !skip.has(i);
+      choice.disabled = !!s.error;
+      choice.onchange = () => {
+        if (choice.checked) skip.delete(i);
+        else skip.add(i);
+        update();
+      };
+      return [
+        choice,
+        fileLabel(s.source.path),
+        fileLabel(s.dest),
+        s.error || (s.conflict ? t("Нова назва", "New name") : "✓"),
+      ];
+    });
+    const grid = table(
       [
-        "",
+        all,
         t("Джерело", "Source"),
         t("Призначення", "Destination"),
         t("Стан", "Status"),
       ],
       data,
-    ),
-  );
+    );
+    pages.replaceChildren(grid);
+    if (steps.length > pageSize)
+      pages.prepend(
+        pager(
+          start > 0 && (() => page(start - pageSize)),
+          end < steps.length && (() => page(end)),
+          `${start + 1}–${end} / ${steps.length}`,
+        ),
+      );
+    update();
+  }
+  all.onchange = () => {
+    const selected = all.checked;
+    skip.clear();
+    steps.forEach((s, i) => {
+      if (s.error || !selected) skip.add(i);
+    });
+    page(offset);
+    all.focus();
+  };
+  page(0);
+  out.append(row(apply, count), ...extra, pages);
   return out;
 }
 export async function rename(v) {
+  if (!v.paths.length) {
+    v.set(hint("Виберіть файли та натисніть F2", "Select files and press F2"));
+    return;
+  }
   const template = field("{name}_{n:003}.{ext}"),
     pattern = field("", "^(IMG|DSC)_(.*)$"),
     replacement = field("", "$2"),
@@ -121,20 +208,21 @@ export async function rename(v) {
   start.type = "number";
   start.min = 0;
   start.max = 999999;
-  const result = box("wb-stack");
-  const preview = async () => {
-    result.replaceChildren();
-    const p = await flow("rename", {
-      paths: v.paths,
-      template: template.value,
-      pattern: pattern.value,
-      replacement: replacement.value,
-      start: Number(start.value),
+  start.required = true;
+  const { result, clear, render } = previewArea(v);
+  const preview = () =>
+    render(async (current) => {
+      if (!start.reportValidity()) return;
+      const p = await flow("rename", {
+        paths: v.paths,
+        template: template.value,
+        pattern: pattern.value,
+        replacement: replacement.value,
+        start: Number(start.value),
+      });
+      if (current()) return review(v, p);
     });
-    result.replaceChildren(review(v, p));
-  };
-  for (const el of [template, pattern, replacement, start])
-    el.oninput = () => result.replaceChildren();
+  for (const el of [template, pattern, replacement, start]) el.oninput = clear;
   v.set(
     row(
       labeled(t("Шаблон", "Template"), template),
@@ -154,14 +242,10 @@ export async function rename(v) {
       ),
       labeled(t("Замінити на", "Replace with"), replacement),
     ),
-    row(button(t("Попередній перегляд", "Preview"), preview, "primary")),
+    row(button(t("Попередній перегляд", "Preview"), preview)),
     result,
   );
-  if (v.paths.length) await preview();
-  else
-    result.append(
-      hint("Виберіть файли та натисніть F2", "Select files and press F2"),
-    );
+  await preview();
 }
 export async function files(v) {
   const ops = select([
@@ -171,36 +255,41 @@ export async function files(v) {
     ["hard", t("Жорстке посилання", "Hard link")],
     ["symbolic", t("Символічне посилання", "Symbolic link")],
   ]);
+  const { result, clear, render } = previewArea(v);
   const output = field(""),
     mb = field("100"),
-    result = box("wb-stack"),
     order = box("flow-order");
+  ops.ariaLabel = t("Файлова операція", "File operation");
+  output.required = mb.required = true;
   mb.type = "number";
   mb.min = 1;
   mb.max = 1048576;
   const amount = labeled("MiB", mb);
-  let paths = [...v.paths];
+  const paths = [...v.paths];
   function orderList() {
     order.replaceChildren();
     paths.forEach((p, i) => {
       const up = button("↑", () => {
         [paths[i - 1], paths[i]] = [paths[i], paths[i - 1]];
         orderList();
-        result.replaceChildren();
+        clear();
       });
       up.disabled = i === 0;
+      up.ariaLabel = t("Вище", "Move up") + " · " + name(p);
       order.append(row(up, name(p)));
     });
   }
   function reset() {
-    result.replaceChildren();
+    clear();
     const kind = ops.value;
     const first = paths[0] || "";
-    output.value =
-      kind === "copy"
-        ? ctx().other || v.path
+    const root = v.path.startsWith("@") ? v.folder : v.path;
+    output.value = !paths.length
+      ? ""
+      : kind === "copy"
+        ? ctx().other || root
         : kind === "join"
-          ? join(v.path, name(first).replace(/\.part\d+$/i, "") + ".joined")
+          ? join(root, name(first).replace(/\.part\d+$/i, "") + ".joined")
           : kind === "split"
             ? first + ".split"
             : first + ".link";
@@ -209,57 +298,59 @@ export async function files(v) {
     if (kind === "join") orderList();
   }
   ops.onchange = reset;
-  output.oninput = mb.oninput = () => result.replaceChildren();
+  output.oninput = mb.oninput = clear;
   reset();
-  async function preview() {
-    result.replaceChildren();
-    const kind = ops.value,
-      dest = output.value.trim(),
-      files = await flow("entries", { paths });
-    if (kind === "copy") {
-      const plan = await rpc({
-        Plan: ["copy", files, files.map((e) => join(dest, e.name))],
-      });
-      result.append(review(v, plan));
-      return;
-    }
-    if (kind !== "join" && files.length !== 1)
-      throw Error(t("Виберіть один елемент", "Select a single item"));
-    const n = Number(mb.value) * 1048576;
-    if (kind === "split" && (!n || !mb.checkValidity())) {
-      mb.reportValidity();
-      return;
-    }
-    const opts = {
-      paths: [...paths],
-      dest,
-      size: kind === "split" ? n : 0,
-      version: files.map((e) => e.version),
-    };
-    const label =
-      kind === "split"
-        ? dest + ".part00001 … × " + Math.ceil(files[0].size / n)
-        : dest;
-    result.append(
-      pre(files.map((e) => e.path).join("\n") + "\n→ " + label),
-      row(
-        button(
-          t("Створити", "Create"),
-          async () => {
-            v.busy = true;
-            try {
-              const count = await flow(kind, opts);
-              result.replaceChildren(pre("✓ " + label + " · " + count));
-              bridge();
-            } finally {
-              v.busy = false;
-            }
-          },
-          "primary",
+  const preview = () =>
+    render(async (current) => {
+      if (!output.reportValidity()) return;
+      const kind = ops.value,
+        dest = output.value.trim();
+      if (kind === "split" && !mb.reportValidity()) return;
+      const files = await flow("entries", { paths });
+      if (!current()) return;
+      if (kind === "copy") {
+        const plan = await rpc({
+          Plan: ["copy", files, files.map((e) => join(dest, e.name))],
+        });
+        if (current()) return review(v, plan);
+        return;
+      }
+      if (kind !== "join" && files.length !== 1)
+        throw Error(t("Виберіть один елемент", "Select a single item"));
+      const n = Number(mb.value) * 1048576;
+      const opts = {
+        paths: [...paths],
+        dest,
+        size: kind === "split" ? n : 0,
+        version: files.map((e) => e.version),
+      };
+      const label =
+        kind === "split"
+          ? dest + ".part00001 … × " + Math.ceil(files[0].size / n)
+          : dest;
+      return box(
+        "wb-stack",
+        pre(files.map((e) => e.path).join("\n") + "\n→ " + label),
+        row(
+          button(
+            t("Створити", "Create"),
+            async () => {
+              v.busy = true;
+              try {
+                const count = await flow(kind, opts);
+                result.replaceChildren(pre("✓ " + label + " · " + count));
+                bridge();
+              } finally {
+                v.busy = false;
+              }
+            },
+            "primary",
+          ),
         ),
-      ),
-    );
-  }
+      );
+    });
+  const previewButton = button(t("Перевірити", "Preview"), preview, "primary");
+  previewButton.disabled = !paths.length;
   v.set(
     row(
       ops,
@@ -273,11 +364,18 @@ export async function files(v) {
     labeled(t("Призначення", "Destination"), output),
     order,
     row(
-      button(t("Перевірити", "Preview"), preview, "primary"),
-      paths.length + t(" вибрано", " selected"),
-      button(
-        t("Скасувати операцію", "Undo operation") + " · Ctrl+Z",
-        async () => result.replaceChildren(review(v, await rpc("Undo"))),
+      previewButton,
+      paths.length
+        ? paths.length + t(" вибрано", " selected")
+        : t(
+            "Спочатку виберіть файли або папки",
+            "Select files or folders first",
+          ),
+      button(t("Скасувати операцію", "Undo operation"), () =>
+        render(async (current) => {
+          const plan = await rpc("Undo");
+          if (current()) return review(v, plan);
+        }),
       ),
     ),
     result,
@@ -287,9 +385,10 @@ export function sync(v) {
   const source = field(v.folder),
     target = field(ctx().other || ""),
     [both, label] = checked(t("В обидва боки", "Both directions")),
-    result = box("wb-stack");
-  for (const x of [source, target, both])
-    x.oninput = () => result.replaceChildren();
+    { result, clear, render } = previewArea(v);
+  source.required = target.required = true;
+  const valid = () => source.reportValidity() && target.reportValidity();
+  for (const x of [source, target, both]) x.oninput = clear;
   v.set(
     labeled(t("Джерело", "Source"), source),
     labeled(t("Призначення", "Destination"), target),
@@ -299,35 +398,37 @@ export function sync(v) {
       "Sync adds missing files. Conflicts are left unchanged. No deletions.",
     ),
     row(
-      button(t("Порівняти", "Compare"), async () =>
-        result.replaceChildren(
-          pre(await rpc({ Compare: [source.value, target.value] })),
-        ),
+      button(t("Порівняти", "Compare"), () =>
+        render(async () => {
+          if (valid())
+            return pre(await rpc({ Compare: [source.value, target.value] }));
+        }),
       ),
       button(
         t("План синхронізації", "Preview sync"),
-        async () => {
-          const data = await flow("sync", {
-            paths: [source.value],
-            dest: target.value,
-            both: both.checked,
-          });
-          result.replaceChildren(
-            review(
-              v,
-              data.plan,
-              data.conflicts.length
-                ? [
-                    pre(
-                      t("Конфлікти", "Conflicts") +
-                        "\n" +
-                        data.conflicts.join("\n"),
-                    ),
-                  ]
-                : [],
-            ),
-          );
-        },
+        () =>
+          render(async (current) => {
+            if (!valid()) return;
+            const data = await flow("sync", {
+              paths: [source.value],
+              dest: target.value,
+              both: both.checked,
+            });
+            if (current())
+              return review(
+                v,
+                data.plan,
+                data.conflicts.length
+                  ? [
+                      pre(
+                        t("Конфлікти", "Conflicts") +
+                          "\n" +
+                          data.conflicts.join("\n"),
+                      ),
+                    ]
+                  : [],
+              );
+          }),
         "primary",
       ),
     ),
@@ -335,24 +436,24 @@ export function sync(v) {
   );
 }
 export async function history(v) {
-  const result = box("wb-stack");
-  async function show(dest) {
-    const data = await flow("history", { dest });
-    result.replaceChildren(
-      data.length
-        ? table(
-            [
-              t("Коли", "When"),
-              t("Дія", "Action"),
-              t("Джерело", "Source"),
-              t("Призначення", "Destination"),
-              t("Стан", "Status"),
-            ],
-            data,
-          )
-        : hint("Записів немає", "No records"),
-    );
-  }
+  const { result, render } = previewArea(v);
+  const show = (dest) =>
+    render(async (current) => {
+      const data = await flow("history", { dest });
+      if (current())
+        return data.length
+          ? table(
+              [
+                t("Коли", "When"),
+                t("Дія", "Action"),
+                t("Джерело", "Source"),
+                t("Призначення", "Destination"),
+                t("Стан", "Status"),
+              ],
+              data,
+            )
+          : hint("Записів немає", "No records");
+    });
   v.set(
     row(
       button(t("Усі дії", "All actions"), () => show("")),
@@ -380,8 +481,11 @@ export async function queue(v) {
     result = box("");
   result.id = "flow-result";
   const meter = node("progress", "flow-progress");
+  meter.ariaLabel = t("Копіювання", "Copy progress");
   const limit = field("0");
   limit.type = "number";
+  limit.ariaLabel = t("Обмеження швидкості, МіБ/с", "Speed limit, MiB/s");
+  limit.required = true;
   limit.min = 0;
   limit.max = 102400;
   limit.step = "any";
@@ -408,7 +512,7 @@ export async function queue(v) {
           : ((q.bytes - last) * 1000) / Math.max(1, now - stamp);
       stamp = now;
       last = q.bytes;
-      rate.textContent = size(Math.max(0, speed)) + "/s";
+      rate.textContent = size(Math.max(0, speed)) + t("/с", "/s");
       samples.push(speed);
       if (samples.length > 90) samples.shift();
       c.clearRect(0, 0, 900, 100);
@@ -429,9 +533,12 @@ export async function queue(v) {
         : t("Пауза", "Pause");
       stop.disabled = pause.disabled = !q.active;
       meter.max = q.total || 1;
-      meter.value = q.current;
+      meter.value = q.active ? q.current : 0;
       status.textContent = q.active
-        ? size(q.current) + " / " + size(q.total)
+        ? (paused ? t("Пауза · ", "Paused · ") : "") +
+          size(q.current) +
+          " / " +
+          size(q.total)
         : t("Активних передач немає", "No active transfers");
       const key = JSON.stringify([q.active, q.jobs]);
       if (previous !== key) {
@@ -471,7 +578,10 @@ export async function queue(v) {
       }
       timer = setTimeout(refresh, q.active ? 450 : 1200);
     } catch (e) {
-      if (v.live()) fail(e);
+      if (v.live()) {
+        fail(e);
+        timer = setTimeout(refresh, 3000);
+      }
     }
   };
   v.cleanup = () => clearTimeout(timer);
@@ -493,30 +603,32 @@ export async function queue(v) {
 const ruleKey = "sorting.rules.v1";
 let seen = new Map(),
   checking = false;
+function canSort() {
+  return (
+    ctx().private !== "true" &&
+    ctx().running !== "true" &&
+    !$("dialog[open]") &&
+    !$(".planner")
+  );
+}
 async function tick() {
-  if (
-    checking ||
-    ctx().private === "true" ||
-    ctx().running === "true" ||
-    $("dialog[open]") ||
-    $(".planner")
-  )
-    return;
+  if (checking || !canSort()) return;
   checking = true;
   try {
     const saved = JSON.parse((await get(ruleKey)) || "null");
-    if (!saved?.enabled) return;
+    if (!saved?.enabled || !canSort()) return;
     const proposals = await flow("rules", saved);
     const ready = proposals.filter(
       (p) => seen.get(p.entry.path) === p.entry.version,
     );
     seen = new Map(proposals.map((p) => [p.entry.path, p.entry.version]));
-    if (!ready.length || $("dialog[open]") || $(".planner")) return;
+    if (!ready.length || !canSort()) return;
     const p = await rpc({
       Plan: ["move", ready.map((a) => a.entry), ready.map((a) => a.dest)],
     });
     const skip = p.steps.flatMap((s, i) => (s.error || s.conflict ? [i] : []));
-    if (skip.length !== ready.length) await rpc({ Run: [p.id, skip] });
+    if (skip.length !== ready.length && canSort())
+      await rpc({ Run: [p.id, skip] });
   } catch (e) {
     console.warn("Viter sorting unavailable");
   } finally {
@@ -527,7 +639,7 @@ export function monitor() {
   setInterval(tick, 30000);
 }
 export async function rules(v) {
-  const saved = JSON.parse((await get(ruleKey)) || "null");
+  let saved = JSON.parse((await get(ruleKey)) || "null");
   const dir = field(saved?.dest || (await flow("downloads")));
   const [enabled, label] = checked(
     t(
@@ -537,13 +649,23 @@ export async function rules(v) {
     saved?.enabled,
   );
   const list = box("wb-stack"),
-    result = box("wb-stack");
+    { result, clear, render } = previewArea(v);
+  dir.oninput = enabled.oninput = list.oninput = clear;
   const add = (extensions = "", folder = "") => {
-    const item = row(
-      field(extensions, "png,jpg"),
-      field(folder, t("Підпапка", "Subfolder")),
-      button("×", () => item.remove()),
+    clear();
+    const types = field(extensions, "png,jpg");
+    types.ariaLabel = t(
+      "Розширення через кому",
+      "Extensions separated by commas",
     );
+    const dest = field(folder, t("Підпапка", "Subfolder"));
+    dest.ariaLabel = dest.placeholder;
+    const remove = button("×", () => {
+      item.remove();
+      clear();
+    });
+    remove.ariaLabel = remove.title = t("Прибрати правило", "Remove rule");
+    const item = row(types, dest, remove);
     list.append(item);
   };
   for (const r of saved?.rule || [
@@ -559,42 +681,48 @@ export async function rules(v) {
       folder: el.children[1].value,
     })),
   });
-  async function preview() {
-    const opts = config();
-    const matches = await flow("rules", opts);
-    result.replaceChildren(
-      row(
-        button(
-          t("Зберегти правила", "Save rules"),
-          async () => {
-            if (JSON.stringify(config()) !== JSON.stringify(opts))
-              throw Error(t("Повторіть перевірку", "Preview again"));
-            if (
-              opts.enabled &&
-              !confirm(
-                t(
-                  "Правила застосовуватимуться також до наявних файлів у цій папці. Увімкнути?",
-                  "Rules also affect existing files here. Enable?",
-                ),
+  const preview = () =>
+    render(async (current) => {
+      const opts = config();
+      const matches = await flow("rules", opts);
+      if (!current()) return;
+      return box(
+        "wb-stack",
+        row(
+          button(
+            t("Зберегти правила", "Save rules"),
+            async () => {
+              if (JSON.stringify(config()) !== JSON.stringify(opts))
+                throw Error(t("Повторіть перевірку", "Preview again"));
+              if (
+                opts.enabled &&
+                !confirm(
+                  t(
+                    "Правила застосовуватимуться також до наявних файлів у цій папці. Увімкнути?",
+                    "Rules also affect existing files here. Enable?",
+                  ),
+                )
               )
-            )
-              return;
-            await set(ruleKey, opts);
-            seen.clear();
-            result.replaceChildren(pre("✓ " + opts.dest));
-          },
-          "primary",
+                return;
+              await set(ruleKey, opts);
+              saved = opts;
+              seen.clear();
+              result.replaceChildren(pre("✓ " + opts.dest));
+            },
+            "primary",
+          ),
+          matches.length > 200
+            ? t("Перші 200 з ", "First 200 of ") + matches.length
+            : String(matches.length),
         ),
-        String(matches.length),
-      ),
-      table(
-        [t("Файл", "File"), t("Куди", "Destination")],
-        matches.slice(0, 200).map((p) => [p.entry.name, p.dest]),
-      ),
-    );
-  }
+        table(
+          [t("Файл", "File"), t("Куди", "Destination")],
+          matches.slice(0, 200).map((p) => [p.entry.name, p.dest]),
+        ),
+      );
+    });
   v.set(
-    dir,
+    labeled(t("Папка для сортування", "Folder to sort"), dir),
     label,
     hint(
       "Перше відповідне правило переміщує файл у підпапку після двох однакових перевірок. Зайняті імена пропускаються. Працює у відкритому Viter.",
@@ -602,9 +730,10 @@ export async function rules(v) {
     ),
     list,
     row(
-      button("+", () => add()),
-      button(t("Перевірити правила", "Preview rules"), preview),
+      button(t("+ Правило", "+ Rule"), () => add()),
+      button(t("Перевірити правила", "Preview rules"), preview, "primary"),
       button(t("Вимкнути всі", "Disable all"), async () => {
+        clear();
         await set(ruleKey, { ...(saved || config()), enabled: false });
         enabled.checked = false;
         seen.clear();

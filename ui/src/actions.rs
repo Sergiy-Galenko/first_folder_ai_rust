@@ -90,6 +90,12 @@ pub const COMMANDS: &[Command] = &[
     ),
     ("collect", "На полицю|Add to shelf", "inbox", "Ctrl+Shift+P"),
     ("journal", "Журнал|Journal", "history", "Ctrl+J"),
+    (
+        "updates",
+        "Перевірити оновлення|Check for updates",
+        "refresh-cw",
+        "",
+    ),
     ("settings", "Налаштування|Settings", "settings", "Ctrl+,"),
     ("organize", "Розкласти|Organize", "layers", ""),
     ("tags", "Теги|Tags", "tags", ""),
@@ -202,6 +208,7 @@ fn activate(i: usize) {
     if read(|a| a.active != i) {
         change(|a| a.active = i);
         input("search").set_value(&read(|a| a.loc().text.clone()));
+        focus(&format!("list{i}"));
         inspect()
     }
 }
@@ -209,9 +216,10 @@ fn show(id: &str, initial: String) {
     change(|a| {
         a.modal = id.into();
         a.form = initial;
-        a.menu.clear()
+        a.menu_at = None
     });
     let d = el("dialog").unchecked_into::<web_sys::HtmlDialogElement>();
+    let _ = d.remove_attribute("style");
     if !d.open() {
         let _ = d.show_modal();
     }
@@ -233,13 +241,14 @@ fn show(id: &str, initial: String) {
     })
 }
 pub fn close_modal() {
+    let _ = el("dialog").remove_attribute("style");
     el("dialog")
         .unchecked_into::<web_sys::HtmlDialogElement>()
         .close();
     change(|a| {
         a.modal.clear();
-        a.quick.clear();
-        a.menu.clear()
+        a.quick = Default::default();
+        a.menu_at = None
     });
     focus(&format!("list{}", read(|a| a.active)));
     inspect()
@@ -247,16 +256,18 @@ pub fn close_modal() {
 pub fn search_input() {
     let s = input("search").value();
     edit(|a| {
-        let p = a.pane_mut();
+        let i = a.active;
+        let p = &mut a.panes[i];
         p.id += 1;
         p.busy = true;
         let l = p.loc_mut();
         l.text = s;
         l.scroll = 0;
-        a.timer = Some(Timeout::new(a.tuning.search_ms, || {
-            edit(|a| a.timer = None);
-            refresh();
-            focus("search")
+        if l.text.is_empty() {
+            l.scope = 0;
+        }
+        p.timer = Some(Timeout::new(a.tuning.search_ms, move || {
+            load(i, None, false)
         }));
     })
 }
@@ -267,6 +278,7 @@ fn select(i: usize, idx: usize, ctrl: bool, shift: bool) {
         if p.busy || idx >= p.rows.len() {
             return;
         }
+        p.cursor_index = Some(idx);
         let path = p.rows[idx].path.clone();
         let anchor = p.loc().anchor.min(p.rows.len() - 1);
         let keys = if shift {
@@ -288,20 +300,23 @@ fn select(i: usize, idx: usize, ctrl: bool, shift: bool) {
             l.anchor = idx;
             if !l.selected.insert(path.clone()) {
                 l.selected.remove(&path);
+                if let Some(other) = l.selected.iter().next() {
+                    l.cursor.clone_from(other);
+                } else {
+                    l.cursor.clear();
+                }
             }
         }
+        p.cursor_index = p.current_index();
+        p.summarize();
     });
     focus(&format!("list{i}"));
     inspect()
 }
-fn reveal_cursor() {
+pub fn reveal_cursor() {
     let (i, top, h) = read(|a| {
         let p = a.pane();
-        let idx = p
-            .rows
-            .iter()
-            .position(|e| e.path == p.loc().cursor)
-            .unwrap_or(0);
+        let idx = p.current_index().unwrap_or(0);
         let (h, c) = geometry(p, &a.prefs);
         (a.active, idx as i32 / c * h, h)
     });
@@ -328,10 +343,21 @@ fn row(e: &web_sys::MouseEvent) -> Option<(usize, usize)> {
     ))
 }
 pub fn click(e: web_sys::MouseEvent) {
+    if read(|a| a.menu_at.is_some())
+        && e.target()
+            .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+            .is_some_and(|t| t.id() == "dialog")
+    {
+        close_modal();
+        return;
+    }
     if edit(|a| std::mem::take(&mut a.dragged)) {
         return;
     }
     if let Some((i, n)) = row(&e) {
+        if read(|a| a.panes[i].busy || n >= a.panes[i].rows.len()) {
+            return;
+        }
         let double = edit(|a| {
             let p = a.panes[i].rows[n].path.clone();
             let now = js_sys_time();
@@ -357,7 +383,8 @@ pub fn click(e: web_sys::MouseEvent) {
         change(|a| {
             let l = a.pane_mut().loc_mut();
             l.selected.clear();
-            l.cursor.clear()
+            l.cursor.clear();
+            a.pane_mut().summarize()
         });
         inspect()
     }
@@ -371,6 +398,9 @@ pub fn context(e: web_sys::MouseEvent) {
         return;
     }
     if let Some((i, n)) = row(&e) {
+        if read(|a| a.panes[i].busy || n >= a.panes[i].rows.len()) {
+            return;
+        }
         activate(i);
         if !read(|a| a.loc().selected.contains(&a.pane().rows[n].path)) {
             select(i, n, false, false)
@@ -380,8 +410,34 @@ pub fn context(e: web_sys::MouseEvent) {
         action(&t.replace("close:", "tab:"));
         show("tabmenu", String::new())
     } else {
-        show("more", String::new())
+        if row(&e).is_none() {
+            if let Some(t) = target(&e, "[data-pane]") {
+                activate(t.get_attribute("data-pane").unwrap().parse().unwrap());
+            }
+            if target(&e, ".list").is_some() {
+                edit(|a| {
+                    let p = a.pane_mut();
+                    p.loc_mut().selected.clear();
+                    p.loc_mut().cursor.clear();
+                    p.summarize()
+                })
+            }
+        }
+        show("context", String::new())
     }
+    edit(|a| a.menu_at = Some((e.client_x(), e.client_y())));
+    later(position_menu);
+}
+fn position_menu() {
+    let Some((x, y)) = read(|a| a.menu_at) else {
+        return;
+    };
+    let dialog = el("dialog");
+    let vw = document().document_element().unwrap().client_width();
+    let vh = document().document_element().unwrap().client_height();
+    let left = x.min(vw - dialog.offset_width() - 8).max(8);
+    let top = y.min(vh - dialog.offset_height() - 8).max(8);
+    let _ = dialog.set_attribute("style", &format!("left:{left}px;top:{top}px"));
 }
 pub fn middle(e: web_sys::MouseEvent) {
     if e.button() == 1
@@ -488,6 +544,37 @@ pub fn keyboard(e: web_sys::KeyboardEvent) {
         return;
     }
     if !modal.is_empty() {
+        if matches!(
+            modal.as_str(),
+            "context" | "more" | "palette" | "tabmenu" | "sort" | "openwith" | "keys"
+        ) && matches!(key.as_str(), "ArrowDown" | "ArrowUp" | "Home" | "End")
+            && !(text && matches!(key.as_str(), "Home" | "End"))
+        {
+            e.prevent_default();
+            if let Ok(buttons) =
+                document().query_selector_all("#dialog .menu button:not([hidden]):not(:disabled)")
+            {
+                let len = buttons.length();
+                if len > 0 {
+                    let current = document().active_element();
+                    let index = (0..len).find(|i| {
+                        buttons
+                            .item(*i)
+                            .is_some_and(|node| node.is_same_node(current.as_deref()))
+                    });
+                    let next = match key.as_str() {
+                        "Home" => 0,
+                        "End" => len - 1,
+                        "ArrowUp" => index.map_or(len - 1, |n| (n + len - 1) % len),
+                        _ => index.map_or(0, |n| (n + 1) % len),
+                    };
+                    if let Some(b) = buttons.item(next) {
+                        let _ = b.unchecked_into::<web_sys::HtmlElement>().focus();
+                    }
+                }
+            }
+            return;
+        }
         if key == "Escape" && modal == "plan" {
             close_modal()
         }
@@ -563,13 +650,7 @@ pub fn keyboard(e: web_sys::KeyboardEvent) {
     }
     if key == " " && e.ctrl_key() {
         e.prevent_default();
-        if let Some((i, n)) = read(|a| {
-            a.pane()
-                .rows
-                .iter()
-                .position(|x| x.path == a.loc().cursor)
-                .map(|n| (a.active, n))
-        }) {
+        if let Some((i, n)) = read(|a| a.pane().current_index().map(|n| (a.active, n))) {
             select(i, n, true, false)
         }
         return;
@@ -599,11 +680,7 @@ pub fn keyboard(e: web_sys::KeyboardEvent) {
         if p.rows.is_empty() {
             return None;
         }
-        let n = p
-            .rows
-            .iter()
-            .position(|x| x.path == p.loc().cursor)
-            .map_or(-1, |x| x as i32);
+        let n = p.current_index().map_or(-1, |x| x as i32);
         let (h, c) = geometry(p, &a.prefs);
         let page = (p.height / h).max(1) * c;
         let ix = match key.as_str() {
@@ -808,15 +885,36 @@ fn apply() {
         return;
     }
     let current = read(|a| a.loc().path.clone());
-    let files = read(|a| a.pane().chosen());
+    let files = if matches!(m.as_str(), "tags" | "rename" | "zip" | "extract") {
+        read(|a| a.pane().chosen())
+    } else {
+        vec![]
+    };
     close_modal();
     match m.as_str() {
         "path" => go(v.trim_matches('"')),
         "save" => change(|a| {
-            a.smart.insert(v, a.loc().clone());
+            let l = a.loc();
+            a.smart.insert(
+                v,
+                Location {
+                    path: l.path.clone(),
+                    text: l.text.clone(),
+                    scope: l.scope,
+                    mode: l.mode,
+                    sort: l.sort,
+                    rev: l.rev,
+                    ..Default::default()
+                },
+            );
             save("smart", &a.smart)
         }),
-        "tags" => run(Request::Tags(files, v), |_: serde_json::Value| refresh()),
+        "tags" => run(Request::Tags(files, v), |_: serde_json::Value| {
+            refresh();
+            if read(|a| a.prefs.split) {
+                load(1 - read(|a| a.active), None, false)
+            }
+        }),
         "mkdir" | "file" => prepare(
             &m,
             vec![Entry::default()],
@@ -891,6 +989,9 @@ fn apply_prefs(mut p: Prefs) {
         p.private = a.prefs.private;
         a.previous = a.prefs.clone();
         a.prefs = p;
+        if !a.prefs.split {
+            a.active = 0;
+        }
         a.pane_mut().loc_mut().mode = a.prefs.mode
     });
     persist();
@@ -903,7 +1004,10 @@ pub fn action(id: &str) {
     let (cmd, arg) = id.split_once(':').unwrap_or((id, ""));
     let n = arg.parse::<usize>().unwrap_or_default();
     let modal = read(|a| a.modal.clone());
-    if matches!(modal.as_str(), "palette" | "more" | "tabmenu" | "sort") {
+    if matches!(
+        modal.as_str(),
+        "palette" | "more" | "tabmenu" | "sort" | "context"
+    ) {
         close_modal()
     }
     let i = read(|a| a.active);
@@ -917,11 +1021,11 @@ pub fn action(id: &str) {
             }
         })
     };
-    let loc = || read(|a| a.loc().clone());
     if read(|a| a.pane().busy)
         && matches!(
             cmd,
             "open"
+                | "select"
                 | "openwith"
                 | "rename"
                 | "cut"
@@ -939,6 +1043,22 @@ pub fn action(id: &str) {
         return;
     }
     match cmd {
+        "updates" => {
+            show("updates", String::new());
+            updates::open();
+        }
+        "check-update" => updates::check(),
+        "download-update" => updates::download(n),
+        "cancel-update" => updates::cancel(),
+        "show-update" => {
+            if let Some(path) = updates::saved_path() {
+                close_modal();
+                let mut l = Location::new(&parent(&path));
+                l.cursor = path.clone();
+                l.selected.insert(path);
+                load(i, Some(l), false);
+            }
+        }
         "dismiss" => change(|a| a.message.clear()),
         "cancel" => {
             edit(|a| {
@@ -968,21 +1088,22 @@ size:<2,5MB
         "window" => fire(Request::Window),
         "bin" => fire(Request::RecycleBin),
         "remember" | "forgetview" => change(|a| {
-            let l = a.loc().clone();
+            let l = a.loc();
+            let path = l.path.clone();
             if cmd == "remember" {
-                a.folders.insert(l.path, (l.mode, l.sort, l.rev));
+                a.folders.insert(path, (l.mode, l.sort, l.rev));
             } else {
-                a.folders.remove(&l.path);
+                a.folders.remove(&path);
             }
             save("folders", &a.folders)
         }),
         "go" => go(arg),
         "up" => {
-            let path = loc().path;
+            let (path, mode) = read(|a| (a.loc().path.clone(), a.loc().mode));
             let root = parent(&path);
             if path != root {
                 let mut l = Location::new(&root);
-                l.mode = loc().mode;
+                l.mode = mode;
                 l.cursor = path.clone();
                 l.selected.insert(path);
                 load(i, Some(l), false)
@@ -1028,6 +1149,9 @@ size:<2,5MB
                     _ => {
                         let k = if arg.is_empty() { j } else { n };
                         if !p.tabs[k].pinned {
+                            if a.closed.len() >= 20 {
+                                a.closed.remove(0);
+                            }
                             a.closed.push(p.tabs.remove(k));
                             if p.tabs.is_empty() {
                                 p.tabs.push(Tab {
@@ -1044,7 +1168,17 @@ size:<2,5MB
                     }
                 }
             });
-            refresh()
+            refresh();
+            later(|| {
+                if let Ok(Some(tab)) = document().query_selector("#tabs .current") {
+                    let tabs = el("tabs");
+                    let rect = tab.get_bounding_client_rect();
+                    let container = tabs.get_bounding_client_rect();
+                    let by = (rect.right() - container.right()).max(0.)
+                        + (rect.left() - container.left()).min(0.);
+                    tabs.set_scroll_left(tabs.scroll_left() + by.round() as i32)
+                }
+            })
         }
         "side" | "info" | "split" => {
             change(|a| match cmd {
@@ -1139,7 +1273,12 @@ size:<2,5MB
         }),
         "select" => change(|a| {
             let p = a.pane_mut();
-            p.loc_mut().selected = p.rows.iter().map(|e| e.path.clone()).collect()
+            p.loc_mut().selected = p.rows.iter().map(|e| e.path.clone()).collect();
+            if p.current().is_none() && !p.rows.is_empty() {
+                p.cursor_index = Some(0);
+                p.loc_mut().cursor = p.rows[0].path.clone();
+            }
+            p.summarize()
         }),
         "openwith" => {
             if let [item] = chosen().as_slice() {
@@ -1185,9 +1324,9 @@ size:<2,5MB
             if let Some(e) = current() {
                 edit(|a| {
                     a.quick = if a.loc().selected.len() > 1 {
-                        a.pane().chosen()
+                        Rc::new(a.pane().chosen())
                     } else {
-                        a.pane().rows.clone()
+                        Rc::clone(&a.pane().rows)
                     };
                     a.position = a
                         .quick
@@ -1229,7 +1368,17 @@ size:<2,5MB
                 .map(|x| x.path.as_str())
                 .collect::<Vec<_>>()
                 .join("\r\n");
-            let _promise = window().navigator().clipboard().write_text(&s);
+            if !s.is_empty() {
+                let promise = window().navigator().clipboard().write_text(&s);
+                spawn_local(async move {
+                    if wasm_bindgen_futures::JsFuture::from(promise).await.is_err() {
+                        error(read(|a| {
+                            a.tr("Не вдалося скопіювати шлях|Could not copy path")
+                                .into()
+                        }))
+                    }
+                });
+            }
         }
         "copy" | "cut" => {
             let v = chosen();
@@ -1242,7 +1391,7 @@ size:<2,5MB
                             a.cut = if cut {
                                 v.into_iter().map(|e| e.path).collect()
                             } else {
-                                vec![]
+                                HashSet::new()
                             }
                         })
                     },
@@ -1252,13 +1401,7 @@ size:<2,5MB
         "paste" => run(Request::Paste, |(items, cut): (Vec<Entry>, bool)| {
             prepare(if cut { "move" } else { "copy" }, items, None)
         }),
-        "collect" => change(|a| {
-            for e in a.pane().chosen() {
-                if !a.shelf.iter().any(|x| x.path == e.path) {
-                    a.shelf.push(e)
-                }
-            }
-        }),
+        "collect" => change(|a| add_to_shelf(&mut a.shelf, a.panes[a.active].chosen())),
         "remove" => change(|a| {
             a.shelf.remove(n);
         }),
@@ -1363,28 +1506,21 @@ size:<2,5MB
         "journal" => run(Request::Journal, |s| show("report", s)),
         "stop" => fire(Request::Stop),
         "duplicates" => run(Request::Duplicates(chosen()), |s| show("report", s)),
-        "path" | "index" => show(cmd, loc().path),
+        "path" | "index" => show(cmd, read(|a| a.loc().path.clone())),
         "compare" => show(cmd, read(|a| a.panes[1 - i].loc().path.clone())),
         "mkdir" | "file" | "save" | "saveworkspace" | "loadworkspace" | "saveprofile"
         | "loadprofile" | "import" | "keys" | "palette" | "more" | "shelf" | "sort" => {
             show(cmd, String::new())
         }
         "rename" => {
-            if chosen().len() > 1 {
+            if read(|a| a.loc().selected.len()) > 1 {
                 el("batch-rename")
                     .unchecked_into::<web_sys::HtmlElement>()
                     .click();
                 return;
             }
             if let Some(e) = current() {
-                show(
-                    cmd,
-                    if chosen().len() > 1 {
-                        "{name}_{n:003}.{ext}".into()
-                    } else {
-                        e.name
-                    },
-                )
+                show(cmd, e.name)
             }
         }
         "tags" => show(cmd, current().map(|e| e.tags).unwrap_or_default()),
@@ -1417,7 +1553,10 @@ size:<2,5MB
             });
             persist();
             if matches!(arg, "hidden" | "system" | "folders") {
-                refresh()
+                refresh();
+                if read(|a| a.prefs.split) {
+                    load(1 - i, None, false)
+                }
             }
         }
         "profile" => {
@@ -1491,6 +1630,11 @@ pub fn finish_resize() {
         })
     }
 }
+fn add_to_shelf(shelf: &mut Vec<Entry>, mut items: Vec<Entry>) {
+    let paths: HashSet<_> = shelf.iter().map(|x| x.path.as_str()).collect();
+    items.retain(|item| !paths.contains(item.path.as_str()));
+    shelf.extend(items);
+}
 pub fn start_drag(e: web_sys::MouseEvent) {
     if let Some(h) = target(&e, "[data-resize]") {
         let left = h.get_attribute("data-resize").as_deref() == Some("left");
@@ -1519,6 +1663,9 @@ pub fn end_drag(e: web_sys::MouseEvent) {
     let Some(source) = read(|a| a.panes[from].rows.get(idx).cloned()) else {
         return;
     };
+    if row(&e) == Some((from, idx)) {
+        return;
+    }
     let items = read(|a| {
         let p = &a.panes[from];
         if p.loc().selected.contains(&source.path) {
@@ -1533,11 +1680,7 @@ pub fn end_drag(e: web_sys::MouseEvent) {
     if target_id == "shelf" {
         change(|a| {
             a.dragged = true;
-            for item in items {
-                if !a.shelf.iter().any(|x| x.path == item.path) {
-                    a.shelf.push(item)
-                }
-            }
+            add_to_shelf(&mut a.shelf, items);
         });
         return;
     }
