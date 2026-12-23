@@ -1,6 +1,6 @@
 [package]
 name="viter-ui"
-version="1.1.2"
+version="1.2.0"
 edition="2024"
 [dependencies]
 contracts.workspace=true
@@ -10,4 +10,4 @@ leptos={version="0.8",features=["csr"]}
 wasm-bindgen="0.2"
 wasm-bindgen-futures="0.4"
 gloo-timers="0.3"
-web-sys={version="0.3",features=["NodeList","HtmlDialogElement","DomRect","HtmlInputElement","Navigator","Clipboard","MediaQueryList","Storage","ResizeObserver","WheelEvent","DataTransfer","DragEvent"]}
+web-sys={version="0.3",features=["NodeList","HtmlDialogElement","DomRect","HtmlInputElement","HtmlSelectElement","Navigator","Clipboard","MediaQueryList","Storage","ResizeObserver","WheelEvent","DataTransfer","DragEvent"]}

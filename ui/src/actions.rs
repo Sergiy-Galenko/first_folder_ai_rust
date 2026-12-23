@@ -50,6 +50,34 @@ pub const COMMANDS: &[Command] = &[
     ("up", "Вгору|Up", "arrow-up", "Alt+ArrowUp"),
     ("path", "Шлях|Path", "folder-open", "Ctrl+L"),
     ("search", "Пошук|Search", "search", "Ctrl+F"),
+    (
+        "content",
+        "Пошук у вмісті файлів|Search file contents",
+        "list-filter",
+        "Ctrl+Shift+F",
+    ),
+    (
+        "switchpane",
+        "Перейти до іншої панелі|Switch pane",
+        "split",
+        "F6",
+    ),
+    (
+        "delete",
+        "До кошика Viter|Move to Viter Trash",
+        "trash-2",
+        "Delete",
+    ),
+    ("queue-tool", "Черга копіювання|Copy queue", "copy", ""),
+    ("files-tool", "Файлові операції|File tools", "files", ""),
+    (
+        "developer",
+        "Інструменти розробника|Developer tools",
+        "file-code",
+        "",
+    ),
+    ("storage", "Аналіз диска|Disk usage", "hard-drive", ""),
+    ("ai-tool", "Viter AI", "star", ""),
     ("palette", "Команди|Commands", "command", "Ctrl+K"),
     ("refresh", "Оновити|Refresh", "refresh-cw", "F5"),
     ("mode:0", "Список|List", "list", "Ctrl+1"),
@@ -207,6 +235,7 @@ pub fn go(path: &str) {
 fn activate(i: usize) {
     if read(|a| a.active != i) {
         change(|a| a.active = i);
+        session::save_now();
         input("search").set_value(&read(|a| a.loc().text.clone()));
         focus(&format!("list{i}"));
         inspect()
@@ -246,6 +275,14 @@ pub fn close_modal() {
         .unchecked_into::<web_sys::HtmlDialogElement>()
         .close();
     change(|a| {
+        if a.modal == "plan" {
+            a.serial += 1;
+            a.planning = false;
+            a.plan = Plan::default();
+            a.work.clear();
+            a.draft_paths.clear();
+            a.draft_root = None;
+        }
         a.modal.clear();
         a.quick = Default::default();
         a.menu_at = None
@@ -481,6 +518,29 @@ pub fn option_change(e: web_sys::Event) {
     measure(0);
     measure(1)
 }
+fn chord(e: &web_sys::KeyboardEvent) -> String {
+    let key = e.key();
+    let keyboard_code = e.code();
+    let k = if let Some(code) = keyboard_code
+        .strip_prefix("Key")
+        .or_else(|| keyboard_code.strip_prefix("Digit"))
+    {
+        code.to_owned()
+    } else if keyboard_code == "Comma" {
+        ",".into()
+    } else if key == " " {
+        "Space".into()
+    } else {
+        key.clone()
+    };
+    format!(
+        "{}{}{}{}",
+        if e.ctrl_key() { "Ctrl+" } else { "" },
+        if e.alt_key() { "Alt+" } else { "" },
+        if e.shift_key() { "Shift+" } else { "" },
+        k
+    )
+}
 pub fn keyboard(e: web_sys::KeyboardEvent) {
     let key = e.key();
     if let Some(grip) = e
@@ -519,6 +579,35 @@ pub fn keyboard(e: web_sys::KeyboardEvent) {
         .is_some_and(|t| matches!(t.tag_name().as_str(), "INPUT" | "TEXTAREA" | "SELECT"));
     let modal = read(|a| a.modal.clone());
     if e.is_composing() {
+        return;
+    }
+    if modal == "shortcut" && text && !matches!(key.as_str(), "Escape" | "Tab") {
+        e.prevent_default();
+        if key == "Enter" && !e.alt_key() && !e.ctrl_key() && !e.shift_key() {
+            action("apply")
+        } else if !matches!(
+            key.as_str(),
+            "Control" | "Alt" | "Shift" | "Meta" | "AltGraph"
+        ) {
+            let combination = chord(&e);
+            input("value").set_value(if key == "Backspace" { "" } else { &combination });
+            el("key-warning").set_text_content(None);
+        }
+        return;
+    }
+    if modal == "report"
+        && !text
+        && read(|a| {
+            COMMANDS
+                .iter()
+                .any(|c| c.0 == "undo" && key_for(a, c) == chord(&e))
+        })
+    {
+        e.prevent_default();
+        if !e.repeat() {
+            close_modal();
+            action("undo")
+        }
         return;
     }
     if modal == "quick" {
@@ -580,7 +669,7 @@ pub fn keyboard(e: web_sys::KeyboardEvent) {
         }
         if text && key == "Enter" && modal != "settings" && modal != "plan" {
             e.prevent_default();
-            if modal == "palette" {
+            if matches!(modal.as_str(), "palette" | "keys") {
                 if let Ok(Some(b)) = document().query_selector(".cmd:not([hidden])") {
                     b.unchecked_into::<web_sys::HtmlElement>().click()
                 }
@@ -610,42 +699,12 @@ pub fn keyboard(e: web_sys::KeyboardEvent) {
     {
         return;
     }
-    let keyboard_code = e.code();
-    let k = if let Some(code) = keyboard_code
-        .strip_prefix("Key")
-        .or_else(|| keyboard_code.strip_prefix("Digit"))
-    {
-        code.to_owned()
-    } else if key == " " {
-        "Space".into()
-    } else {
-        key.clone()
-    };
-    let chord = format!(
-        "{}{}{}{}",
-        if e.ctrl_key() { "Ctrl+" } else { "" },
-        if e.alt_key() { "Alt+" } else { "" },
-        if e.shift_key() { "Shift+" } else { "" },
-        k
-    );
+    let chord = chord(&e);
     if let Some(c) = read(|a| COMMANDS.iter().find(|x| key_for(a, x) == chord)) {
         e.prevent_default();
         if !e.repeat() {
             action(c.0)
         }
-        return;
-    }
-    if key == "Delete" {
-        e.prevent_default();
-        error("Безпечність кошика не підтверджена. Видалення заблоковано. • Safe recycling unavailable.".into());
-        return;
-    }
-    if key == "F6" {
-        e.prevent_default();
-        if read(|a| a.prefs.split) {
-            activate(1 - read(|a| a.active))
-        }
-        focus(&format!("list{}", read(|a| a.active)));
         return;
     }
     if key == " " && e.ctrl_key() {
@@ -734,6 +793,10 @@ fn history(back: bool) {
 fn plan() {
     let (kind, items, dests, serial) = edit(|a| {
         let kind = a.action.clone();
+        if kind == "delete" {
+            a.serial += 1;
+            return (kind, a.work.clone(), vec![], a.serial);
+        }
         let root = a.dest.trim_end_matches('\\');
         let dests = a
             .work
@@ -814,6 +877,9 @@ fn request_plan(kind: String, items: Vec<Entry>, dests: Vec<String>, serial: u32
             match result {
                 Ok(p) => {
                     a.plan = p;
+                    a.plan_start = 0;
+                    a.draft_paths.clear();
+                    a.draft_root = None;
                     a.modal = "plan".into();
                     a.message.clear()
                 }
@@ -849,6 +915,7 @@ pub fn prepare(kind: &str, items: Vec<Entry>, dest: Option<String>) {
 }
 fn report(p: Plan) {
     refresh_space();
+    tools::queue_status();
     let lines = p
         .steps
         .iter()
@@ -866,11 +933,15 @@ fn report(p: Plan) {
         a.running = false;
         a.status.clear();
         a.cut.clear();
-        a.shelf.retain(|e| {
-            !p.steps
-                .iter()
-                .any(|s| s.error.is_empty() && s.source.path == e.path)
-        });
+        let done: HashSet<_> = p
+            .steps
+            .iter()
+            .filter(|s| s.error.is_empty())
+            .map(|s| &s.source.path)
+            .collect();
+        a.shelf.retain(|e| !done.contains(&e.path));
+        a.plan = Plan::default();
+        a.work.clear();
     });
     refresh();
     if read(|a| a.prefs.split) {
@@ -880,7 +951,32 @@ fn report(p: Plan) {
 }
 fn apply() {
     let m = read(|a| a.modal.clone());
+    if m == "content" {
+        tools::content_search();
+        return;
+    }
     let v = input("value").value();
+    if m == "shortcut" {
+        let valid = edit(|a| {
+            let id = a.shortcut.clone();
+            let mut p = a.prefs.clone();
+            p.keys.insert(id, v);
+            if !p.keys_valid() {
+                return false;
+            }
+            a.prefs = p;
+            true
+        });
+        if valid {
+            persist();
+            show("keys", String::new())
+        } else {
+            read(|a| {
+                el("key-warning").set_text_content(Some(a.tr("Комбінацію вже зайнято або вона недоступна|Shortcut already used or unavailable")))
+            })
+        }
+        return;
+    }
     if v.trim().is_empty() && m != "tags" {
         return;
     }
@@ -966,21 +1062,6 @@ fn apply() {
             }
             _ => error("Некоректний JSON • Invalid profile".into()),
         },
-        "shortcut" => {
-            let id = read(|a| a.work.first().map(|x| x.name.clone()).unwrap_or_default());
-            if !read(|a| {
-                let mut p = a.prefs.clone();
-                p.keys.insert(id.clone(), v.clone());
-                p.keys_valid()
-            }) {
-                error("Недопустима або зайнята комбінація • Invalid or duplicate shortcut".into())
-            } else {
-                edit(|a| {
-                    a.prefs.keys.insert(id, v);
-                });
-                persist()
-            }
-        }
         _ => (),
     }
 }
@@ -1028,6 +1109,7 @@ pub fn action(id: &str) {
                 | "select"
                 | "openwith"
                 | "rename"
+                | "delete"
                 | "cut"
                 | "copy"
                 | "paste"
@@ -1043,6 +1125,29 @@ pub fn action(id: &str) {
         return;
     }
     match cmd {
+        "switchpane" => {
+            if read(|a| a.prefs.split) {
+                activate(1 - i)
+            } else {
+                action("split");
+                activate(1)
+            }
+        }
+        "content" => show("content", String::new()),
+        "delete" => prepare("delete", chosen(), None),
+        "queue-tool" | "files-tool" | "ai-tool" | "developer" | "storage" => el(cmd).click(),
+        "compareplan" => tools::compare(),
+        "pausetransfer" => tools::queue(if read(|a| a.paused) { "play" } else { "pause" }),
+        "default-key" => {
+            let k = read(|a| {
+                COMMANDS
+                    .iter()
+                    .find(|c| c.0 == a.shortcut)
+                    .map_or("", |c| c.3)
+            });
+            input("value").set_value(k);
+            focus("value")
+        }
         "updates" => {
             show("updates", String::new());
             updates::open();
@@ -1074,6 +1179,8 @@ pub fn action(id: &str) {
                 a.tr("Пошук · усі умови мають виконуватись\n|Search · all filters must match\n")
                     .to_owned()
                     + r#"
+content:"двійкового пошуку" ext:docx,pdf
+вміст:"договір" modified:>=2026-01-01 size:<=5MB
 pdf за останні 7 днів понад 5 МБ
 фото за жовтень 2026
 "звіт за курс" ext:docx,pdf -tag:Архів
@@ -1421,14 +1528,19 @@ size:<2,5MB
                 .collect(),
             None,
         ),
+        "previous-steps" => change(|a| a.plan_start = a.plan_start.saturating_sub(PLAN_PAGE)),
+        "next-steps" => change(|a| a.plan_start += PLAN_PAGE),
         "updateplan" => {
             let (kind, items, dests, serial) = edit(|a| {
                 a.serial += 1;
                 (
                     a.plan.action.clone(),
                     a.work.clone(),
-                    (0..a.work.len())
-                        .map(|i| input(&format!("out{i}")).value())
+                    a.plan
+                        .steps
+                        .iter()
+                        .enumerate()
+                        .map(|(i, s)| a.draft_paths.get(&i).unwrap_or(&s.dest).clone())
                         .collect(),
                     a.serial,
                 )
@@ -1460,11 +1572,7 @@ size:<2,5MB
             }
             if read(|a| {
                 matches!(a.plan.action.as_str(), "rename" | "move" | "copy")
-                    && a.plan
-                        .steps
-                        .iter()
-                        .enumerate()
-                        .any(|(i, s)| input(&format!("out{i}")).value() != s.dest)
+                    && !a.draft_paths.is_empty()
             }) {
                 action("updateplan");
                 return;
@@ -1490,15 +1598,19 @@ size:<2,5MB
                             a.running = false;
                             a.status.clear()
                         });
+                        tools::queue_status();
                         error(e);
                         refresh()
                     }
                 }
             })
         }
-        "undo" => run(Request::Undo, |p| {
+        "undo" if !read(|a| a.running || a.planning) => run(Request::Undo, |p| {
             change(|a| {
                 a.plan = p;
+                a.plan_start = 0;
+                a.draft_paths.clear();
+                a.draft_root = None;
                 a.modal = "plan".into();
                 a.excluded.clear()
             })
@@ -1544,6 +1656,7 @@ size:<2,5MB
                             "hidden" => &mut p.hidden,
                             "system" => &mut p.system,
                             "folders" => &mut p.folders,
+                            "session" => &mut p.session,
                             "private" => &mut p.private,
                             _ => &mut p.thumbs,
                         };
@@ -1581,12 +1694,7 @@ size:<2,5MB
             apply_prefs(p)
         }
         "shortcut" => {
-            edit(|a| {
-                a.work = vec![Entry {
-                    name: arg.into(),
-                    ..Default::default()
-                }]
-            });
+            edit(|a| a.shortcut = arg.into());
             show(
                 cmd,
                 read(|a| key_for(a, COMMANDS.iter().find(|c| c.0 == arg).unwrap()).to_string()),

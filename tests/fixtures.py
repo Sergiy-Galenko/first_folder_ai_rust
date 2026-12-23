@@ -22,6 +22,7 @@ for filename,size,palette in [("Полонина.png",4800000,[(139,190,238),(22
             body.extend(palette[k])
     data=b"\x89PNG\r\n\x1a\n"+block(b"IHDR",struct.pack(">IIBBBBB",480,300,8,2,0,0,0))+block(b"IDAT",zlib.compress(body))+block(b"IEND",b"")
     (files/filename).write_bytes(data.ljust(size,b"\0"))
+(files/"Зображення/Полонина.png").write_bytes((files/"Мотив.png").read_bytes())
 for name in ["Їжак 02.txt","Звіт 10.txt","Звіт 2.txt","Читати.md","Календар.csv","Сценарій.rs","Нотатки.txt","Вітер.txt","Палітра.json","Місто.txt","Додаток.txt"]:
     (files/name).write_text("Ґанок, їжак, Європа.\nМандрівка Карпатами.\nViter Files",encoding="utf-8")
 for i in range(int(sys.argv[1]) if len(sys.argv)>1 else 0):

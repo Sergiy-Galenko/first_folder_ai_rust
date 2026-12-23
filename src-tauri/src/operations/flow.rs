@@ -90,7 +90,7 @@ fn add_missing(
         let d = item?;
         let p = d.path();
         let e = entry(p)?;
-        if !e.local() {
+        if !e.local() || undo::is_trash(p) {
             if d.file_type().is_dir() {
                 walk.skip_current_dir()
             }
@@ -124,7 +124,7 @@ impl Operations {
     pub(super) fn flow(&self, db: &Db, raw: Value) -> Result<Value> {
         let o: Options = serde_json::from_value(raw.clone())?;
         match o.op.as_str() {
-            "queue" | "pause" | "play" | "limit" | "stop" | "retry" | "forget" => {
+            "queue-status" | "queue" | "pause" | "play" | "limit" | "stop" | "retry" | "forget" => {
                 self.control(db, &o.op, o.id, o.rate)
             }
             "entries" => {
@@ -189,6 +189,10 @@ impl Operations {
                 let src = guarded(path(o.paths.first().context("Folder")?)?)?;
                 let dst = guarded(path(&o.dest)?)?;
                 ensure!(src.is_dir() && dst.is_dir(), "Folder");
+                ensure!(
+                    !undo::in_trash(&src) && !undo::in_trash(&dst),
+                    "Viter Trash"
+                );
                 for (a, b) in [(&src, &dst), (&dst, &src)] {
                     let id = identity(a)?;
                     for p in b.ancestors() {
@@ -212,8 +216,10 @@ impl Operations {
                 ensure!(o.rule.len() <= 64, "Limit");
                 let folder = guarded(path(&o.dest)?)?;
                 let mut proposals = vec![];
+                ensure!(!undo::in_trash(&folder), "Viter Trash");
                 for r in &o.rule {
-                    valid_name(&r.folder)?
+                    valid_name(&r.folder)?;
+                    ensure!(!undo::is_trash(Path::new(&r.folder)), "Viter Trash");
                 }
                 for d in fs::read_dir(&folder)? {
                     let e = entry(&d?.path())?;

@@ -13,6 +13,212 @@ fn fixture() -> (tempfile::TempDir, Db, Operations) {
 fn s(p: &Path) -> String {
     string(p).unwrap()
 }
+
+#[test]
+fn reversible_delete_and_rename_survive_database_reopen() -> Result<()> {
+    let (root, db, ops) = fixture();
+    let original = root.path().join("звіт.txt");
+    let moved = root.path().join("податки.txt");
+    fs::write(&original, "text")?;
+    let plan = ops.plan("rename".into(), vec![entry(&original)?], vec![s(&moved)])?;
+    assert!(ops.execute(&db, plan.id, vec![])?.steps[0].error.is_empty());
+    let delete: Plan = serde_json::from_value(ops.process(
+        Request::Plan("delete".into(), vec![entry(&moved)?], vec![]),
+        &db,
+    )?)?;
+    let trash = path(&delete.steps[0].dest)?;
+    assert!(moved.exists() && !trash.parent().unwrap().exists());
+    assert!(
+        ops.execute(&db, delete.id, vec![])?.steps[0]
+            .error
+            .is_empty()
+    );
+    assert!(!moved.exists());
+    assert_eq!(fs::read(trash)?, b"text");
+    assert_ne!(entry(trash.parent().unwrap())?.attr & 2, 0);
+    drop(db);
+    drop(ops);
+    let db = Mutex::new(Some(catalog::database(root.path())?));
+    let ops = Operations::default();
+    for (src, dst) in [
+        (trash, moved.as_path()),
+        (moved.as_path(), original.as_path()),
+    ] {
+        let undo: Plan = serde_json::from_value(ops.process(Request::Undo, &db)?)?;
+        assert_eq!(undo.steps[0].source.path, s(src));
+        assert_eq!(undo.steps[0].dest, s(dst));
+        assert!(ops.execute(&db, undo.id, vec![])?.steps[0].error.is_empty());
+        assert_eq!(fs::read(dst)?, b"text");
+        assert!(!src.exists());
+    }
+    assert!(!trash.parent().unwrap().exists());
+    assert!(ops.process(Request::Undo, &db).is_err());
+    Ok(())
+}
+
+#[test]
+fn undo_from_another_window_invalidates_an_old_preview() -> Result<()> {
+    let (root, db, ops) = fixture();
+    let file = root.path().join("one");
+    let other = root.path().join("two");
+    fs::write(&file, "first")?;
+    fs::write(&other, "second")?;
+    let first = ops.plan("delete".into(), vec![entry(&file)?], vec![])?;
+    ops.execute(&db, first.id, vec![])?;
+    let previous = ops.undo_plan(&db)?;
+    let second = Operations::default();
+    let next = second.plan("delete".into(), vec![entry(&other)?], vec![])?;
+    second.execute(&db, next.id, vec![])?;
+    assert!(ops.execute(&db, previous.id, vec![]).is_err());
+    assert!(!file.exists() && !other.exists());
+    assert_eq!(ops.undo_plan(&db)?.steps[0].dest, s(&other));
+    Ok(())
+}
+
+#[test]
+fn repeated_copy_undo_keeps_both_archived_copies() -> Result<()> {
+    let (root, db, ops) = fixture();
+    let source = root.path().join("notes");
+    let target = root.path().join("copy.txt");
+    for text in ["first", "second"] {
+        fs::write(&source, text)?;
+        let plan = ops.plan("copy".into(), vec![entry(&source)?], vec![s(&target)])?;
+        ops.execute(&db, plan.id, vec![])?;
+        let undo = ops.undo_plan(&db)?;
+        assert!(ops.execute(&db, undo.id, vec![])?.steps[0].error.is_empty());
+        assert!(!target.exists());
+    }
+    assert_eq!(fs::read(root.path().join("Viter Undo/copy.txt"))?, b"first");
+    assert_eq!(
+        fs::read(root.path().join("Viter Undo/copy (2).txt"))?,
+        b"second"
+    );
+    Ok(())
+}
+
+#[test]
+fn deletion_preserves_blocked_or_skipped_items_for_later_restore() -> Result<()> {
+    let (root, db, ops) = fixture();
+    let dir = root.path().join("directory");
+    let file = root.path().join("notes");
+    fs::create_dir(&dir)?;
+    fs::write(dir.join("nested"), "child")?;
+    fs::write(&file, "old")?;
+    let p = ops.plan("delete".into(), vec![entry(&dir)?, entry(&file)?], vec![])?;
+    let result = ops.execute(&db, p.id, vec![])?;
+    assert!(
+        result.steps.iter().all(|step| step.error.is_empty()),
+        "{result:?}"
+    );
+    fs::write(&file, "new")?;
+    let undo = ops.undo_plan(&db)?;
+    assert!(!undo.steps[1].error.is_empty());
+    let cmp: Vec<(usize, Entry)> =
+        serde_json::from_value(ops.process(Request::Conflicts(undo.id), &db)?)?;
+    assert_eq!(cmp, vec![(1, entry(&file)?)]);
+    ops.execute(&db, undo.id, vec![1])?;
+    assert_eq!(fs::read(dir.join("nested"))?, b"child");
+    assert_eq!(fs::read(&file)?, b"new");
+    assert_eq!(fs::read(&p.steps[1].dest)?, b"old");
+    fs::rename(&file, root.path().join("new"))?;
+    let retry = ops.undo_plan(&db)?;
+    assert_eq!(retry.steps.len(), 1);
+    ops.execute(&db, retry.id, vec![])?;
+    assert_eq!(fs::read(file)?, b"old");
+    Ok(())
+}
+
+#[test]
+fn managed_trash_is_not_a_freeform_destination() -> Result<()> {
+    let (root, db, ops) = fixture();
+    let file = root.path().join("notes");
+    fs::write(&file, "first")?;
+    assert!(
+        ops.plan(
+            "delete".into(),
+            vec![entry(&file)?],
+            vec![s(&root.path().join("unsafe"))]
+        )
+        .is_err()
+    );
+    let first = ops.plan("delete".into(), vec![entry(&file)?], vec![])?;
+    ops.execute(&db, first.id, vec![])?;
+    let archived = path(&first.steps[0].dest)?;
+    for p in [archived, archived.parent().unwrap()] {
+        assert!(ops.plan("delete".into(), vec![entry(p)?], vec![]).is_err());
+    }
+    fs::write(&file, "second")?;
+    let second = ops.plan("delete".into(), vec![entry(&file)?], vec![])?;
+    assert_ne!(first.steps[0].dest, second.steps[0].dest);
+    ops.execute(&db, second.id, vec![])?;
+    assert_eq!(fs::read(archived)?, b"first");
+    assert_eq!(fs::read(&second.steps[0].dest)?, b"second");
+    Ok(())
+}
+
+#[test]
+fn trash_is_excluded_from_sync_and_foreign_folders_are_preserved() -> Result<()> {
+    let (root, db, ops) = fixture();
+    let source = root.path().join("source");
+    let other = root.path().join("other");
+    let trash = source.join(".Viter Trash");
+    fs::create_dir_all(&trash)?;
+    fs::create_dir_all(&other)?;
+    let file = source.join("notes.txt");
+    fs::write(&file, "still here")?;
+    fs::write(trash.join("secret"), "unrelated")?;
+    assert!(
+        ops.plan("delete".into(), vec![entry(&file)?], vec![])
+            .is_err()
+    );
+    assert_eq!(fs::read(trash.join("secret"))?, b"unrelated");
+    assert_eq!(fs::read(&file)?, b"still here");
+    let result = ops.process(
+        Request::Flow(json!({"op":"sync","paths":[source],"dest":other})),
+        &db,
+    )?;
+    let plan: Plan = serde_json::from_value(result["plan"].clone())?;
+    assert_eq!(plan.steps.len(), 1);
+    assert_eq!(plan.steps[0].source.path, s(&file));
+    Ok(())
+}
+
+#[test]
+fn undo_failure_rolls_back_filesystem_and_preserves_stack() -> Result<()> {
+    let (root, db, ops) = fixture();
+    let file = root.path().join("notes");
+    fs::write(&file, "text")?;
+    let deletion = ops.plan("delete".into(), vec![entry(&file)?], vec![])?;
+    ops.execute(&db, deletion.id, vec![])?;
+    let undo = ops.undo_plan(&db)?;
+    db.lock().unwrap().as_ref().unwrap().execute_batch(
+        "CREATE TRIGGER refuse_undo BEFORE DELETE ON undo_files BEGIN SELECT RAISE(ABORT,'test'); END;"
+    )?;
+    assert!(!ops.execute(&db, undo.id, vec![])?.steps[0].error.is_empty());
+    assert!(!file.exists());
+    assert_eq!(fs::read(&deletion.steps[0].dest)?, b"text");
+    assert!(ops.undo_plan(&db).is_ok());
+    Ok(())
+}
+
+#[test]
+fn keep_both_compares_original_destination_and_protects_it() -> Result<()> {
+    let (root, db, ops) = fixture();
+    let file = root.path().join("notes");
+    let occupied = root.path().join("other");
+    fs::write(&file, "text")?;
+    fs::write(&occupied, "existing")?;
+    let plan = ops.plan("move".into(), vec![entry(&file)?], vec![s(&occupied)])?;
+    assert!(plan.steps[0].conflict);
+    let cmp: Vec<(usize, Entry)> =
+        serde_json::from_value(ops.process(Request::Conflicts(plan.id), &db)?)?;
+    assert_eq!(cmp, vec![(0, entry(&occupied)?)]);
+    ops.execute(&db, plan.id, vec![])?;
+    assert!(ops.process(Request::Conflicts(plan.id), &db).is_err());
+    assert_eq!(fs::read(occupied)?, b"existing");
+    assert_eq!(fs::read(&plan.steps[0].dest)?, b"text");
+    Ok(())
+}
 #[test]
 fn proposals_are_checked_before_writing() {
     let (d, db, o) = fixture();
@@ -325,6 +531,28 @@ fn conflict_and_copy() {
     assert!(r.steps[0].error.is_empty(), "{}", r.steps[0].error);
     assert_eq!(fs::read(&r.steps[0].dest).unwrap(), b"A");
     assert!(a.exists());
+}
+#[test]
+fn rename_conflict_offers_comparison_and_a_free_name() -> Result<()> {
+    let (dir, db, ops) = fixture();
+    let src = dir.path().join("incoming.txt");
+    let occupied = dir.path().join("report.txt");
+    fs::write(&src, "new")?;
+    fs::write(&occupied, "original")?;
+    let plan = ops.plan("rename".into(), vec![entry(&src)?], vec![s(&occupied)])?;
+    assert!(plan.steps[0].conflict && plan.steps[0].error.is_empty());
+    assert_eq!(
+        ops.process(Request::Conflicts(plan.id), &db)?,
+        json!([[0, entry(&occupied)?]])
+    );
+    let result = ops.execute(&db, plan.id, vec![])?;
+    assert!(result.steps[0].error.is_empty());
+    assert_eq!(fs::read(dir.path().join("report (2).txt"))?, b"new");
+    assert_eq!(fs::read(&occupied)?, b"original");
+    let undo = ops.undo_plan(&db)?;
+    assert!(ops.execute(&db, undo.id, vec![])?.steps[0].error.is_empty());
+    assert_eq!(fs::read(&src)?, b"new");
+    Ok(())
 }
 #[test]
 fn rename_cycle() {

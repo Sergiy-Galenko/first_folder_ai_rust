@@ -1,7 +1,9 @@
 mod ai;
+mod cross;
 mod flow;
 mod rename;
 mod transfer;
+mod undo;
 use crate::{analysis, archive, platform::*};
 use anyhow::{Context, Result, bail, ensure};
 use contracts::*;
@@ -23,7 +25,6 @@ pub struct Operations {
     meter: transfer::Meter,
     serial: AtomicU32,
     pending: Mutex<Option<Pending>>,
-    undo: Mutex<Vec<(Step, String)>>,
     progress: Mutex<String>,
     pub(crate) writer: Mutex<()>,
     stop: AtomicBool,
@@ -32,6 +33,8 @@ struct Pending {
     plan: Plan,
     ids: HashMap<String, String>,
     files: Vec<Entry>,
+    conflicts: Vec<(usize, Entry)>,
+    undo_group: Option<i64>,
 }
 pub fn valid_name(s: &str) -> Result<()> {
     let stem = s
@@ -126,18 +129,40 @@ impl Operations {
     pub fn busy(&self) -> bool {
         self.writer.try_lock().is_err()
     }
-    fn plan(&self, kind: String, mut files: Vec<Entry>, dests: Vec<String>) -> Result<Plan> {
+    fn plan(&self, kind: String, files: Vec<Entry>, dests: Vec<String>) -> Result<Plan> {
+        self.prepare(kind, files, dests, None)
+    }
+    fn prepare(
+        &self,
+        kind: String,
+        mut files: Vec<Entry>,
+        mut dests: Vec<String>,
+        undo: Option<undo::Preview>,
+    ) -> Result<Plan> {
         ensure!(
             matches!(
                 kind.as_str(),
-                "move" | "copy" | "rename" | "mkdir" | "file" | "zip" | "extract" | "undo"
-            ),
+                "move"
+                    | "delete"
+                    | "copy"
+                    | "rename"
+                    | "mkdir"
+                    | "file"
+                    | "zip"
+                    | "extract"
+                    | "undo"
+            ) && (kind == "undo") == undo.is_some(),
             "Unsupported"
         );
-        ensure!(
-            !files.is_empty() && files.len() == dests.len() && files.len() <= 100000,
-            "Selection"
-        );
+        ensure!(!files.is_empty() && files.len() <= 100000, "Selection");
+        if kind == "delete" {
+            ensure!(dests.is_empty(), "Trash destinations are managed by Viter");
+            dests = files
+                .iter()
+                .map(|e| undo::trash_destination(&e.path))
+                .collect::<Result<_>>()?;
+        }
+        ensure!(files.len() == dests.len(), "Selection");
         let mut ids = HashMap::new();
         if matches!(kind.as_str(), "mkdir" | "file") {
             // A create operation has no source, even if a client sent a selected directory.
@@ -157,8 +182,12 @@ impl Operations {
                 if matches!(kind.as_str(), "zip" | "extract") {
                     ensure!(!actual.dir, "ZIP: виберіть файли • Files only")
                 }
+                let object = identity(&p)?;
+                if let Some(preview) = &undo {
+                    ensure!(preview.ids.get(&e.path) == Some(&object), "StalePlan");
+                }
                 ensure!(
-                    ids.insert(e.path.clone(), identity(&p)?).is_none(),
+                    ids.insert(e.path.clone(), object).is_none(),
                     "Duplicate source"
                 );
                 *e = actual;
@@ -184,6 +213,7 @@ impl Operations {
         let mut used = HashSet::new();
         let mut suffixes = HashMap::new();
         let mut steps = Vec::new();
+        let mut conflicts = Vec::new();
         for (e, d) in files.iter().zip(dests) {
             let original = check_dest(&d)?;
             let mut dst = original.clone();
@@ -195,9 +225,6 @@ impl Operations {
                         ensure!(identity(ancestor)? != ids[&e.path], "Recursive destination")
                     }
                 }
-            }
-            if kind == "move" && Path::new(&e.path).components().next() != dst.components().next() {
-                error = "Між дисками доступне копіювання • Copy between drives".into()
             }
             if kind == "rename" {
                 ensure!(
@@ -221,8 +248,18 @@ impl Operations {
                 && (ids.contains_key(&d)
                     || (e.path.to_lowercase() == d.to_lowercase()
                         && identity(&dst).ok().as_ref() == ids.get(&e.path)));
-            while used.contains(&string(&dst)?.to_lowercase()) || (!case_only && exists(&dst)?) {
-                if matches!(kind.as_str(), "undo" | "rename" | "mkdir" | "file") {
+            while used.contains(&string(&dst)?.to_lowercase())
+                || ((!case_only || count > 1) && exists(&dst)?)
+            {
+                if count == 1
+                    && let Ok(existing) = entry(&original)
+                {
+                    conflicts.push((steps.len(), existing));
+                }
+                if matches!(kind.as_str(), "mkdir" | "file")
+                    || (kind == "rename" && e.path == d)
+                    || undo.as_ref().is_some_and(|p| !p.archive_copy)
+                {
                     error = "Ім’я зайняте • Already exists".into();
                     break;
                 }
@@ -251,10 +288,18 @@ impl Operations {
             plan: plan.clone(),
             ids,
             files,
+            conflicts,
+            undo_group: undo.map(|p| p.group),
         });
         Ok(plan)
     }
-    fn perform(&self, db: &Db, pending: &Pending, step: &Step) -> Result<Option<Step>> {
+    fn perform(
+        &self,
+        db: &Db,
+        pending: &Pending,
+        step: &Step,
+        batch: Option<undo::Batch>,
+    ) -> Result<()> {
         let kind = pending.plan.action.as_str();
         let e = &step.source;
         let dest = check_dest(&step.dest)?;
@@ -269,29 +314,40 @@ impl Operations {
         if !case_only {
             ensure!(!exists(&dest)?, "AlreadyExists")
         }
-        if !parent.is_dir() && matches!(kind, "copy" | "move" | "undo") {
+        if !parent.is_dir() && matches!(kind, "copy" | "move" | "undo" | "delete") {
             let root = parent.parent().context("Root")?;
             ensure!(root.is_dir(), "Невідома папка • Missing folder");
             let id = journal(db, "mkdir", "", &string(parent)?)?;
             fs::create_dir(parent)?;
+            if kind == "delete" {
+                undo::hide_trash(db, parent)?;
+            }
             finish(db, id, "OK")?;
         }
         guarded(parent)?;
         ensure!(parent.is_dir(), "Folder");
+        if kind == "delete" {
+            undo::verify_trash(db, parent)?;
+        }
         match kind {
             "mkdir" => fs::create_dir(&dest)?,
             "file" => {
                 fs::File::create_new(&dest)?.sync_all()?;
             }
-            "move" | "rename" | "undo" => {
+            "move" | "delete" | "rename" | "undo" => {
                 validate(e, &pending.ids)?;
-                move_new(src,&dest).context("Переміщення не виконано. Для іншого диска скористайтесь копіюванням • Move failed")?;
-                let moved = rename::finish_move(db, step, &pending.ids[&e.path])?;
-                return Ok(Some(Step {
-                    source: moved,
-                    dest: e.path.clone(),
-                    ..Default::default()
-                }));
+                let batch = batch.context("Missing undo batch")?;
+                let original = &pending.ids[&e.path];
+                if matches!(kind, "move" | "undo") && cross::different(src, &dest)? {
+                    self.move_across(db, step, original, Some(batch))?;
+                } else {
+                    move_new(src, &dest).context("Переміщення не виконано • Move failed")?;
+                    rename::finish_move(db, step, original, batch)?;
+                }
+                if let Some(folder) = src.parent().filter(|folder| undo::is_trash(folder)) {
+                    // Cleanup is optional: other archived files may still be present.
+                    let _ = undo::clean_trash(db, folder);
+                }
             }
             "zip" | "extract" => {
                 ensure!(available(parent)? >= e.size.unwrap_or_default(), "DiskFull");
@@ -314,7 +370,7 @@ impl Operations {
             }
             _ => bail!("Action"),
         }
-        Ok(None)
+        Ok(())
     }
     fn execute(&self, db: &Db, id: u32, skip: Vec<usize>) -> Result<Plan> {
         let pending = self
@@ -336,14 +392,14 @@ impl Operations {
             action: pending.plan.action.clone(),
             steps: vec![],
         };
-        let mut undo = vec![];
+        let batch = undo::begin(db, &pending)?;
         let skipped: HashSet<_> = skip.into_iter().collect();
         if matches!(pending.plan.action.as_str(), "rename" | "undo")
             && pending.plan.steps.iter().enumerate().any(|(i, s)| {
                 !skipped.contains(&i) && s.error.is_empty() && pending.ids.contains_key(&s.dest)
             })
         {
-            return self.rename_batch(db, &pending, &skipped);
+            return self.rename_batch(db, &pending, &skipped, batch.context("Missing undo batch")?);
         }
         for (i, step) in pending.plan.steps.iter().enumerate() {
             if skipped.contains(&i) {
@@ -362,30 +418,18 @@ impl Operations {
             }
             if s.error.is_empty() {
                 let jid = journal(db, &result.action, &s.source.path, &s.dest)?;
-                match self.perform(db, &pending, &s) {
-                    Ok(Some(reverse)) => {
-                        let object = pending.ids[&s.source.path].clone();
-                        undo.push((reverse, object))
-                    }
-                    Ok(None) => (),
-                    Err(e) => s.error = format!("{e:#}"),
+                if let Err(e) = self.perform(db, &pending, &s, batch) {
+                    s.error = format!("{e:#}");
                 }
                 finish(db, jid, if s.error.is_empty() { "OK" } else { &s.error })?;
             }
             result.steps.push(s)
         }
-        if !undo.is_empty() {
-            *self.undo.lock().unwrap() = if result.action == "undo" {
-                vec![]
-            } else {
-                undo
-            }
-        }
         Ok(result)
     }
     pub fn process(&self, r: Request, db: &Db) -> Result<Value> {
         Ok(match r {
-            Request::Flow(options)=>self.flow(db,options)?,
+            Request::Flow(options) => self.flow(db, options)?,
             Request::Clipboard(v, b) => {
                 clipboard(Some((v, b)))?;
                 Value::Null
@@ -397,18 +441,15 @@ impl Operations {
                 ensure!(k != "undo", "Action");
                 json!(self.plan(k, v, d)?)
             }
-            Request::Undo => {
-                let v = self.undo.lock().unwrap().clone();
-                ensure!(!v.is_empty(), "Немає безпечної дії • Nothing to undo");
-                for (step, id) in &v {
-                    ensure!(&identity(path(&step.source.path)?)? == id, "StalePlan")
-                }
-                json!(self.plan(
-                    "undo".into(),
-                    v.iter().map(|(s, _)| s.source.clone()).collect(),
-                    v.iter().map(|(s, _)| s.dest.clone()).collect()
-                )?)
+            Request::Conflicts(id) => {
+                let plans = self.pending.lock().unwrap();
+                let pending = plans
+                    .as_ref()
+                    .filter(|p| p.plan.id == id)
+                    .context("StalePlan")?;
+                json!(pending.conflicts)
             }
+            Request::Undo => json!(self.undo_plan(db)?),
             Request::Run(id, skip) => json!(self.execute(db, id, skip)?),
             Request::Stop => {
                 self.stop.store(true, Ordering::Relaxed);
@@ -416,7 +457,7 @@ impl Operations {
             }
             Request::Progress => json!(self.progress.lock().unwrap().clone()),
             Request::Recovery => json!(db.lock().unwrap().as_ref().unwrap().query_row(
-                "SELECT (SELECT count(*) FROM journal WHERE state LIKE '%Pending')+(SELECT count(*) FROM transfers WHERE owner=0)",
+                "SELECT count(*) FROM journal WHERE state LIKE '%Pending'",
                 [],
                 |r| r.get::<_, i64>(0)
             )?),

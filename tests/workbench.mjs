@@ -127,6 +127,31 @@ out2.remove();
 console.log(
   "PASS paginated selection, bulk select, invalid rows, cross-page persistence, exact skip indices",
 );
+const collision = { name: "report.txt", ext: "txt", version: "1", path: "C:\\dst\\report.txt", size: 96, modified:"2026-12-01" };
+const conflictSteps = steps.slice(0, 4).map((s,i)=>({...s,source:{...collision, path:s.source.path}, conflict:i===1||i===3}));
+const testPlan = review(v, {id:9, steps:conflictSteps, action:"move"});
+document.body.append(testPlan);
+handler = r => r.Conflicts ? [[1,collision],[3,collision]] :
+  r.Preview ? ["","<b>safe text preview</b>"] : r.Run ? {steps:[]} : initialHandler(r);
+const compareButton = $$("button").find(b=>b.textContent.startsWith("Compare conflicts"));
+await compareButton.onclick();
+await wait();
+assert.equal($$(".pair-card").length,2);
+assert.equal($(".pair-card pre").textContent,"<b>safe text preview</b>");
+assert.equal($(".pair-card pre b"),null);
+$(".pair-all input").click();
+$(".pair-options button:last-child").click();
+$(".pair-actions .primary").click();
+assert.deepEqual($$("tbody input").map(b=>b.checked),[false,false,true,false]);
+await compareButton.onclick();
+$(".pair-options button").click();
+$(".pair-actions button:not(.primary)").click();
+assert.equal($("tbody tr:nth-child(2) input").checked,false);
+await testPlan.querySelector(".primary").onclick();
+assert.deepEqual(requests.at(-1).Run,[9,[0,1,3]]);
+testPlan.remove();
+handler=initialHandler;
+console.log("PASS conflict preview, apply only to conflicts, cancel and preserve invalid rows");
 await import("../ui/tools/main.js");
 $("#files-tool").click();
 await wait();

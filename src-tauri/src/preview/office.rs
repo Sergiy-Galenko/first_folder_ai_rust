@@ -63,11 +63,11 @@ fn sheet(doc: &Document<'_>, strings: &[String], out: &mut String) {
     }
 }
 
-fn paragraphs(doc: &Document<'_>, odf: bool, out: &mut String) {
+fn paragraphs(doc: &Document<'_>, odf: bool, out: &mut String, limit: usize) {
     let mut depth = 0;
     let mut stack = vec![(doc.root_element(), false)];
     while let Some((n, closing)) = stack.pop() {
-        if out.len() >= MAX_TEXT {
+        if out.len() >= limit {
             break;
         }
         if !closing && n.is_element() {
@@ -103,6 +103,20 @@ fn paragraphs(doc: &Document<'_>, odf: bool, out: &mut String) {
             },
         }
     }
+}
+
+// A search must not stop at the 256 KiB preview cutoff or match the
+// preview's truncation marker. Read the whole bounded document body.
+pub(super) fn search_word(file: File, check: &dyn Fn() -> Result<()>) -> Result<String> {
+    let mut archive = ZipArchive::new(file)?;
+    let mut budget = MAX_XML;
+    let data = xml(&mut archive, "word/document.xml", &mut budget)?;
+    check()?;
+    let doc = parse(&data)?;
+    check()?;
+    let mut out = String::new();
+    paragraphs(&doc, false, &mut out, MAX_XML as usize);
+    Ok(out)
 }
 
 pub(super) fn read(path: &Path, ext: &str) -> Result<String> {
@@ -155,7 +169,7 @@ pub(super) fn read(path: &Path, ext: &str) -> Result<String> {
         if ext == "xlsx" {
             sheet(&doc, &strings, &mut out)
         } else {
-            paragraphs(&doc, ext.starts_with('o'), &mut out)
+            paragraphs(&doc, ext.starts_with('o'), &mut out, MAX_TEXT)
         }
     }
     if out.len() >= MAX_TEXT {

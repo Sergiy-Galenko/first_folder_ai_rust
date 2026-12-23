@@ -175,6 +175,8 @@ fn handle(app: tauri::AppHandle, r: Request) -> Result<Value> {
             Value::Null
         }
         Request::Startup => json!(Startup {
+            // A WebView reload resets Wasm, but the native cancellation counters survive.
+            revisions: std::array::from_fn(|i| state.latest[i].load(Ordering::Relaxed)),
             version: app.package_info().version.to_string(),
             tuning: state.tuning,
             saved: tuning::saved(db().as_ref().unwrap())?,

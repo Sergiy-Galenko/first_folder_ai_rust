@@ -84,9 +84,14 @@ fn bounds(s: &str) -> [String; 2] {
     [format!("{root}\\"), format!("{root}]")]
 }
 
+fn in_trash(s: &str) -> bool {
+    s.split('\\')
+        .any(|part| part.eq_ignore_ascii_case(".Viter Trash"))
+}
+
 pub fn index(db: &mut Connection, s: &str) -> Result<usize> {
     let root = path(s)?;
-    ensure!(root.is_dir(), "Folder");
+    ensure!(root.is_dir() && !in_trash(s), "Folder");
     let tx = db.transaction()?;
     tx.execute(
         "DELETE FROM catalog.files WHERE path>=? AND path<?",
@@ -105,6 +110,7 @@ pub fn index(db: &mut Connection, s: &str) -> Result<usize> {
             || matches!(
                 e.name.to_lowercase().as_str(),
                 ".git"
+                    | ".viter trash"
                     | ".ssh"
                     | ".env"
                     | "node_modules"
@@ -202,15 +208,32 @@ impl ListingJob {
         if job.root.is_none() {
             if job.q.scope == 2 {
                 let term = job.search.trigram();
-                let mut stmt = db.prepare(if term.is_some() {
-                    "SELECT data FROM catalog.files WHERE rowid IN (SELECT rowid FROM catalog.names WHERE names MATCH ?1)"
+                // For content filters the index is a path source only. Read live
+                // metadata and document text after releasing the SQLite mutex.
+                let content = job.search.needs_text();
+                let column = if content { "path" } else { "data" };
+                let filter = if term.is_some() {
+                    "rowid IN (SELECT rowid FROM catalog.names WHERE names MATCH ?1)"
                 } else {
-                    "SELECT data FROM catalog.files WHERE ?1 IS NULL"
-                })?;
+                    "?1 IS NULL"
+                };
+                let mut stmt = db.prepare(&format!(
+                    "SELECT {column} FROM catalog.files WHERE {filter}"
+                ))?;
                 let mut rows = stmt.query([term])?;
                 while let Some(row) = rows.next()? {
                     ensure!(latest.load(Ordering::Relaxed) == job.q.id, "Cancelled");
-                    job.add(serde_json::from_str(row.get_ref(0)?.as_str()?)?);
+                    let value = row.get_ref(0)?.as_str()?;
+                    if content {
+                        if !in_trash(value)
+                            && let Some(ext) = Path::new(value).extension().and_then(|s| s.to_str())
+                            && Search::supports_text(&ext.to_lowercase())
+                        {
+                            job.paths.push(value.to_owned());
+                        }
+                    } else {
+                        job.add(serde_json::from_str(value)?, latest);
+                    }
                 }
             } else if job.q.path == "@tags" {
                 job.paths = job.tags.keys().cloned().collect();
@@ -230,8 +253,15 @@ impl ListingJob {
         (self.q.hidden || e.attr & 2 == 0) && (self.q.system || e.attr & 4 == 0)
     }
 
-    fn add(&mut self, mut e: Entry) {
-        if !self.visible(&e) {
+    fn add(&mut self, mut e: Entry, latest: &AtomicU32) {
+        if !self.visible(&e)
+            || (self.search.needs_text() && (e.dir || !Search::supports_text(&e.ext)))
+            || (in_trash(&e.path)
+                && (!self.q.hidden
+                    || self.q.path.starts_with('@')
+                    || self.q.scope != 0
+                    || !self.q.text.trim().is_empty()))
+        {
             return;
         }
         if let Some((id, t)) = self.tags.get(&e.path)
@@ -243,6 +273,21 @@ impl ListingJob {
             return;
         }
         if let Some(name) = self.search.matching_name(&e) {
+            if self.search.needs_text() {
+                let check = || {
+                    ensure!(latest.load(Ordering::Relaxed) == self.q.id, "Cancelled");
+                    Ok(())
+                };
+                match self.search.matches_content(&e, &check) {
+                    Ok(true) => (),
+                    Ok(false) => return,
+                    Err(_) => {
+                        // Unsupported encoding, locked, oversized, damaged, etc.
+                        self.omitted += 1;
+                        return;
+                    }
+                }
+            }
             let rank = if self.q.sort == 0 {
                 self.search.rank(&name)
             } else {
@@ -274,10 +319,10 @@ impl ListingJob {
                         .ok()
                         .and_then(|d| from_metadata(d.path(), d.metadata().ok()?).ok())
                     {
-                        if e.dir && (!e.local() || !self.visible(&e)) {
+                        if e.dir && (!e.local() || !self.visible(&e) || in_trash(&e.path)) {
                             it.skip_current_dir()
                         }
-                        self.add(e)
+                        self.add(e, latest)
                     } else {
                         self.omitted += 1
                     }
@@ -291,7 +336,7 @@ impl ListingJob {
                         .ok()
                         .and_then(|d| from_metadata(&d.path(), d.metadata().ok()?).ok())
                     {
-                        self.add(e)
+                        self.add(e, latest)
                     } else {
                         self.omitted += 1
                     }
@@ -301,7 +346,7 @@ impl ListingJob {
             for p in std::mem::take(&mut self.paths) {
                 check()?;
                 if let Ok(e) = path(&p).and_then(entry) {
-                    self.add(e)
+                    self.add(e, latest)
                 } else {
                     self.omitted += 1
                 }
@@ -363,6 +408,101 @@ impl ListingJob {
 mod tests {
     use super::*;
     use std::fs;
+    use std::io::Write;
+
+    fn sample_pdf() -> String {
+        let mut pdf = String::from("%PDF-1.4\n");
+        let body = "BT /F1 12 Tf 30 130 Td [(Project) -300 (Viter)] TJ ET";
+        let mut offsets = Vec::new();
+        for obj in [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+            &format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len()),
+        ] {
+            offsets.push(pdf.len());
+            pdf += &format!("{} 0 obj\n{obj}\nendobj\n", offsets.len());
+        }
+        let xref = pdf.len();
+        pdf += "xref\n0 7\n0000000000 65535 f \n";
+        for n in offsets {
+            pdf += &format!("{n:010} 00000 n \n");
+        }
+        pdf + &format!("trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n")
+    }
+
+    #[test]
+    fn content_pdf_and_docx_are_extracted_beyond_preview() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let db = database(&tmp.path().join("profile"))?;
+        let root = tmp.path().join("set");
+        fs::create_dir(&root)?;
+        fs::write(root.join("a.pdf"), sample_pdf())?;
+        let mut doc = zip::ZipWriter::new(fs::File::create(root.join("b.docx"))?);
+        doc.start_file(
+            "word/document.xml",
+            zip::write::SimpleFileOptions::default(),
+        )?;
+        write!(
+            doc,
+            r#"<w:body xmlns:w="word"><w:p><w:t>{}</w:t></w:p><w:p><w:t>Pro</w:t><w:t>ject</w:t><w:br/><w:t>Viter</w:t></w:p></w:body>"#,
+            "ю".repeat(140_000)
+        )?;
+        doc.finish()?;
+        fs::write(root.join("broken.docx"), "Project Viter")?;
+        fs::write(root.join("other.bin"), "Project Viter")?;
+        let query = Query {
+            path: string(&root)?,
+            text: r#"kind:document вміст:"project viter" -content:draft"#.into(),
+            ..Default::default()
+        };
+        let listing = list(&db, query, &AtomicU32::new(0))?;
+        assert_eq!(
+            listing
+                .items
+                .iter()
+                .map(|e| e.name.as_str())
+                .collect::<Vec<_>>(),
+            ["a.pdf", "b.docx"]
+        );
+        assert_eq!(listing.omitted, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn content_is_live_even_with_index_and_skips_trash() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut db = database(&tmp.path().join("profile"))?;
+        let root = tmp.path().join("set");
+        let trash = root.join(".Viter Trash");
+        fs::create_dir_all(&trash)?;
+        let live = root.join("record.txt");
+        fs::write(&live, "before")?;
+        fs::write(trash.join("record.txt"), "пам'ять про літо")?;
+        assert_eq!(index(&mut db, &string(&root)?)?, 1);
+        let text = "\u{FEFF}ПАМʼЯТЬ  про\nліто"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>();
+        fs::write(&live, text)?;
+        for scope in [0, 1, 2] {
+            let query = Query {
+                path: string(&root)?,
+                scope,
+                hidden: true,
+                text: r#"record ext:txt текст:"пам'ять про літо" -content:before"#.into(),
+                ..Default::default()
+            };
+            let listing = list(&db, query, &AtomicU32::new(0))?;
+            assert_eq!(listing.total, 1);
+            assert_eq!(listing.items[0].path, string(&live)?);
+        }
+        let persisted: String = db.query_row("SELECT data FROM catalog.files", [], |r| r.get(0))?;
+        assert!(!persisted.contains("before") && !persisted.contains("літо"));
+        Ok(())
+    }
 
     #[test]
     fn index_rebuild_and_tag_bounds_are_literal() -> Result<()> {

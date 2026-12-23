@@ -11,7 +11,113 @@ pub fn start(w: tauri::WebviewWindow) {
         thread::sleep(Duration::from_secs(2));
         // Network traffic and the download test are opt-in and confined to the fixture.
         let updates = std::env::var_os("VITER_UPDATE_SMOKE").is_some();
-        let cases = if updates {
+        let cases = if std::env::var_os("VITER_FEATURE_SMOKE").is_some() {
+            vec![
+                (
+                    "content",
+                    1280,
+                    800,
+                    r#"window.dispatchEvent(new KeyboardEvent('keydown',{key:'F',code:'KeyF',shiftKey:true,ctrlKey:true}))"#,
+                ),
+                (
+                    "results",
+                    1280,
+                    800,
+                    r#"document.querySelector('#value').value='двійкового пошуку';document.querySelector('#file-type').value='docx';document.querySelector('#date-from').value='2020-01-01';document.querySelector('#max-size').value='1';document.querySelector('#apply').click()"#,
+                ),
+                (
+                    "session",
+                    1280,
+                    800,
+                    r#"document.querySelector('[data-act=split]').click();document.querySelector('[data-act="activate:1"]').click();document.querySelector('[data-act=newtab]').click()"#,
+                ),
+                ("restored", 1280, 800, "window.location.reload()"),
+                (
+                    "palette",
+                    1280,
+                    800,
+                    r#"window.dispatchEvent(new KeyboardEvent('keydown',{key:'k',code:'KeyK',ctrlKey:true}))"#,
+                ),
+                (
+                    "shortcut",
+                    1280,
+                    800,
+                    r#"document.querySelector('.cmd[data-act=keys]').click();document.querySelector('[data-act="shortcut:content"]').click();document.querySelector('#value').dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,key:'g',code:'KeyG',ctrlKey:true,shiftKey:true}))"#,
+                ),
+                (
+                    "custom",
+                    1280,
+                    800,
+                    r#"document.querySelector('#apply').click();document.querySelector('#dialog [data-act=cancel]').click();window.dispatchEvent(new KeyboardEvent('keydown',{key:'g',code:'KeyG',ctrlKey:true,shiftKey:true}))"#,
+                ),
+                (
+                    "plan",
+                    1280,
+                    800,
+                    r#"document.querySelector('#dialog [data-act=cancel]').click();document.querySelector('[data-act=split]').click();document.querySelector('[data-act=clear]')?.click();const s=document.querySelector('#search');s.value='Полонина';s.dispatchEvent(new Event('input',{bubbles:true}))"#,
+                ),
+                (
+                    "duplicate",
+                    1280,
+                    800,
+                    r#"document.querySelector('[data-row="0"]').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,button:2}));setTimeout(()=>document.querySelector('#dialog [data-act=duplicate]')?.click(),160)"#,
+                ),
+                (
+                    "conflicts",
+                    1280,
+                    800,
+                    r#"document.querySelector('#destination').value+='\\Зображення';document.querySelector('[data-act=destination]').click();document.querySelector('[data-act=compareplan]')?.click()"#,
+                ),
+                (
+                    "skipped",
+                    1280,
+                    800,
+                    r#"document.querySelector('.pair-options button:last-child').click();document.querySelector('.conflict-dialog .primary').click()"#,
+                ),
+                (
+                    "trash",
+                    1280,
+                    800,
+                    r#"document.querySelector('.planner [data-act=cancel]').click();window.dispatchEvent(new KeyboardEvent('keydown',{key:'Delete',code:'Delete'}))"#,
+                ),
+                (
+                    "recycled",
+                    1280,
+                    800,
+                    r#"const src=document.querySelector('.planner .step b')?.title;if(src===window.fixtureImage&&document.querySelector('.planner .trash-note'))document.querySelector('.planner [data-act=execute]').click()"#,
+                ),
+                (
+                    "undo",
+                    1280,
+                    800,
+                    r#"document.querySelector('#dialog [data-act=cancel]')?.click();window.dispatchEvent(new KeyboardEvent('keydown',{key:'z',code:'KeyZ',ctrlKey:true}))"#,
+                ),
+                (
+                    "returned",
+                    1280,
+                    800,
+                    r#"const dest=document.querySelector('.planner .step small')?.textContent;if(dest==='→ '+window.fixtureImage)document.querySelector('.planner [data-act=execute]').click()"#,
+                ),
+                (
+                    "many",
+                    1280,
+                    800,
+                    r#"document.querySelector('#dialog [data-act=cancel]')?.click();const s=document.querySelector('#search');s.value='name:Test';s.dispatchEvent(new Event('input',{bubbles:true}))"#,
+                ),
+                (
+                    "first-page",
+                    1280,
+                    800,
+                    r#"window.dispatchEvent(new KeyboardEvent('keydown',{key:'a',code:'KeyA',ctrlKey:true}));window.dispatchEvent(new KeyboardEvent('keydown',{key:'Delete',code:'Delete'}))"#,
+                ),
+                (
+                    "next-page",
+                    1280,
+                    800,
+                    r#"document.querySelector('[data-act=next-steps]')?.click()"#,
+                ),
+            ]
+        } else if updates {
             vec![
                 (
                     "updates",
@@ -195,6 +301,11 @@ pub fn start(w: tauri::WebviewWindow) {
         };
         for (name, width, height, script) in cases {
             w.set_size(tauri::LogicalSize::new(width, height)).unwrap();
+            if name == "recycled" {
+                let path = root.join("Files").join("Полонина.png");
+                w.eval(format!("window.fixtureImage={}", serde_json::json!(path)))
+                    .unwrap();
+            }
             if name == "list" || name == "tuning" {
                 w.eval("document.querySelector('[data-act=cancel]')?.click()")
                     .unwrap();
@@ -217,11 +328,13 @@ pub fn start(w: tauri::WebviewWindow) {
                     thread::sleep(Duration::from_millis(300));
                 }
             }
-            thread::sleep(Duration::from_millis(if name == "updates" {
-                3500
-            } else {
-                700
-            }));
+            thread::sleep(Duration::from_millis(
+                if matches!(name, "updates" | "restored" | "first-page") {
+                    3500
+                } else {
+                    700
+                },
+            ));
             let path = root.join(format!("{name}.png"));
             let (send, rx) = std::sync::mpsc::channel();
             w.with_webview(move |wv| {

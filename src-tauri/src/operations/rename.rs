@@ -24,7 +24,7 @@ fn record(db: &Connection, from: &str, to: &str, object: &str, dir: bool) -> Res
     Ok(())
 }
 
-pub(super) fn finish_move(db: &Db, step: &Step, object: &str) -> Result<Entry> {
+pub(super) fn finish_move(db: &Db, step: &Step, object: &str, batch: undo::Batch) -> Result<()> {
     let to = path(&step.dest)?;
     let item = Relocation {
         from: &step.source.path,
@@ -32,14 +32,15 @@ pub(super) fn finish_move(db: &Db, step: &Step, object: &str) -> Result<Entry> {
         object,
         dir: step.source.dir,
     };
-    let result = (|| -> Result<Entry> {
+    let result = (|| -> Result<()> {
         let moved = entry(to)?;
         ensure!(identity(to)? == object, "Check destination");
         let mut guard = db.lock().unwrap();
         let tx = guard.as_mut().unwrap().transaction()?;
         record(&tx, item.from, item.to, item.object, item.dir)?;
+        batch.record(&tx, &step.source, object, &moved, object)?;
         tx.commit()?;
-        Ok(moved)
+        Ok(())
     })();
     if let Err(error) = &result {
         item.relocate(true).with_context(|| {
@@ -77,6 +78,7 @@ impl Operations {
         db: &Db,
         pending: &Pending,
         skipped: &HashSet<usize>,
+        batch: undo::Batch,
     ) -> Result<Plan> {
         let plan = &pending.plan;
         let result = Plan {
@@ -136,7 +138,7 @@ impl Operations {
             tx.commit()?;
         }
         let mut done = 0;
-        let mut undo = Vec::with_capacity(selected.len());
+        let mut moved = Vec::with_capacity(selected.len());
         let outcome = (|| -> Result<()> {
             for (i, item) in moves.iter().enumerate() {
                 ensure!(!self.stop.load(Ordering::Relaxed), "Зупинено • Cancelled");
@@ -152,14 +154,7 @@ impl Operations {
                 if i >= selected.len() {
                     let dest = path(item.to)?;
                     ensure!(identity(dest)? == item.object, "StalePlan");
-                    undo.push((
-                        Step {
-                            source: entry(dest)?,
-                            dest: step.source.path.clone(),
-                            ..Default::default()
-                        },
-                        item.object.to_string(),
-                    ));
+                    moved.push(entry(dest)?);
                 }
             }
             let mut guard = db.lock().unwrap();
@@ -167,6 +162,10 @@ impl Operations {
             for (item, id) in moves.iter().zip(&journal_ids) {
                 record(&tx, item.from, item.to, item.object, item.dir)?;
                 tx.execute("UPDATE journal SET state='OK' WHERE id=?", [id])?;
+            }
+            for (step, destination) in selected.iter().zip(&moved) {
+                let object = &pending.ids[&step.source.path];
+                batch.record(&tx, &step.source, object, destination, object)?;
             }
             tx.commit()?;
             Ok(())
@@ -193,7 +192,6 @@ impl Operations {
             tx.commit()?;
             return Err(error.context("Перейменування скасовано • Rolled back"));
         }
-        *self.undo.lock().unwrap() = if plan.action == "undo" { vec![] } else { undo };
         Ok(result)
     }
 }

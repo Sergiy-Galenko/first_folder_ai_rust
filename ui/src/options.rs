@@ -17,6 +17,7 @@ pub struct Prefs {
     pub binary: bool,
     pub split: bool,
     pub private: bool,
+    pub session: bool,
     pub left: i32,
     pub right: i32,
     pub motion: bool,
@@ -42,6 +43,7 @@ impl Default for Prefs {
             binary: false,
             split: false,
             private: false,
+            session: true,
             left: 228,
             right: 308,
             motion: true,
@@ -67,7 +69,8 @@ impl Prefs {
             let key = key.strip_prefix("Shift+").unwrap_or(key);
             if !(matches!(
                 key,
-                "Enter"
+                "Delete"
+                    | "Enter"
                     | "Space"
                     | "Tab"
                     | "ArrowUp"
@@ -130,7 +133,8 @@ impl Prefs {
     }
 }
 pub fn persist() {
-    read(|a| save("settings", &a.prefs))
+    read(|a| save("settings", &a.prefs));
+    session::save_now()
 }
 pub fn settings(a: &App) -> AnyView {
     let p = &a.prefs;
@@ -168,7 +172,8 @@ pub fn settings(a: &App) -> AnyView {
  {switch("en","English",p.en)}{switch("motion","Анімації|Motion",p.motion)}{switch("thumbs","Мініатюри|Thumbnails",p.thumbs)}
  <h4>{a.tr("Файли|Files").to_owned()}</h4>
  {switch("hidden","Приховані файли|Hidden files",p.hidden)}{switch("system","Системні файли|System files",p.system)}{switch("folders","Папки спочатку|Folders first",p.folders)}{switch("binary","KiB / MiB",p.binary)}
- {switch("private","Не записувати недавні папки|Pause recent folders",p.private)}
+ {switch("session","Відновлювати вкладки й панелі при запуску|Restore tabs and panes on startup",p.session)}
+ {switch("private","Не зберігати сесію та недавні папки|Pause session and recent folders",p.private)}
  <div class="group">{commands(a,&["clearhistory","index","clearindex","keys","export","import","saveprofile","loadprofile","restore","reset"])}</div>
  </section>
  }.into_any()

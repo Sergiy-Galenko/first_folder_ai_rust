@@ -1,5 +1,7 @@
 use crate::platform::*;
+pub(crate) mod document;
 mod office;
+mod pdf_text;
 use anyhow::{Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::{
@@ -61,29 +63,12 @@ pub fn preview(s: &str, v: &str, bound: u32) -> Result<(String, String)> {
                 format!("{w} × {h}"),
             ))
         }
-        "txt" | "md" | "json" | "csv" | "rs" | "py" | "js" | "ts" | "css" | "xml" | "toml"
-        | "ini" | "log" | "html" | "svg" | "yaml" | "yml" | "cpp" | "c" | "h" | "sql" => {
+        ext if document::plain_text(ext) => {
             let mut buf = vec![];
             File::open(p)?.take(262145).read_to_end(&mut buf)?;
             let cut = buf.len() > 262144;
             buf.truncate(262144);
-            let mut text = if buf.starts_with(&[255, 254]) || buf.starts_with(&[254, 255]) {
-                let units: Vec<_> = buf[2..]
-                    .chunks_exact(2)
-                    .map(|x| {
-                        if buf[0] == 255 {
-                            u16::from_le_bytes([x[0], x[1]])
-                        } else {
-                            u16::from_be_bytes([x[0], x[1]])
-                        }
-                    })
-                    .collect();
-                String::from_utf16_lossy(&units)
-            } else {
-                String::from_utf8_lossy(&buf)
-                    .trim_start_matches('\u{feff}')
-                    .to_owned()
-            };
+            let mut text = document::decode(&buf);
             if cut {
                 text.push_str("\n… [256 KiB]")
             }

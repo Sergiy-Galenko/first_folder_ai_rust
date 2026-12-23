@@ -1,5 +1,7 @@
 mod actions;
 mod options;
+mod session;
+mod tools;
 mod updates;
 mod views;
 use actions::*;
@@ -238,11 +240,18 @@ struct App {
     menu_at: Option<(i32, i32)>,
     code_available: Option<bool>,
     form: String,
+    shortcut: String,
     work: Vec<Entry>,
     dest: String,
     action: String,
     rule: usize,
     plan: Plan,
+    plan_start: usize,
+    draft_paths: BTreeMap<usize, String>,
+    draft_root: Option<String>,
+    transfer_active: bool,
+    waiting: usize,
+    paused: bool,
     planning: bool,
     excluded: HashSet<usize>,
     running: bool,
@@ -535,6 +544,9 @@ fn load(i: usize, target: Option<Location>, quiet: bool) {
             }
             p.summarize();
         });
+        if !quiet {
+            session::save_now()
+        }
         if read(|a| a.active == i) {
             if !quiet
                 && document()
@@ -572,10 +584,13 @@ fn measure(i: usize) {
         let old = (p.width, p.height, p.loc().scroll);
         p.width = e.client_width();
         p.height = e.client_height();
-        p.loc_mut().scroll = e.scroll_top();
+        if !p.busy {
+            p.loc_mut().scroll = e.scroll_top();
+        }
         old != (p.width, p.height, p.loc().scroll)
     });
     if changed {
+        session::schedule();
         SCROLL.with(|s| s[i].update(|x| *x += 1))
     }
 }
@@ -666,6 +681,7 @@ fn main() {
     leptos::mount::mount_to_body(Root);
     spawn_local(async {
         let Startup {
+            revisions,
             version,
             tuning,
             places,
@@ -716,17 +732,21 @@ fn main() {
                 .or(a.places.first())
                 .map(|x| x.1.clone())
                 .unwrap_or("@pins".into());
-            for p in &mut a.panes {
+            for (p, revision) in a.panes.iter_mut().zip(revisions) {
+                p.id = revision;
                 p.tabs[0].loc = Location::new(&start);
                 p.tabs[0].loc.mode = a.prefs.mode;
             }
+            session::restore(a, saved.get("@session"));
         });
-        refresh();
+        input("search").set_value(&read(|a| a.loc().text.clone()));
+        load(0, None, false);
         if read(|a| a.prefs.split) {
             load(1, None, false)
         }
         refresh_space();
         gloo_timers::callback::Interval::new(30_000, refresh_space).forget();
+        tools::queue_status();
         run(Request::Recovery, |count: u32| {
             if count > 0 {
                 error(format!("Незавершені операції • Pending: {count} · Ctrl+J"))
@@ -759,12 +779,13 @@ fn main() {
         cb.forget();
         gloo_timers::callback::Interval::new(tuning.watch_ms, || {
             if read(|a| a.running) {
+                if read(|a| a.plan.action == "copy") {
+                    tools::queue_status()
+                }
                 run(Request::Progress, |s: String| {
-                    change(|a| {
-                        if a.running {
-                            a.status = s
-                        }
-                    })
+                    if read(|a| a.running && a.modal.is_empty() && a.status != s) {
+                        change(|a| a.status = s)
+                    }
                 })
             }
             for i in 0..=usize::from(read(|a| a.prefs.split)) {

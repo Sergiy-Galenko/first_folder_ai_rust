@@ -394,7 +394,7 @@ pub fn Root() -> impl IntoView {
     <article>
     <header>{move||{track();read(tabs)}}</header>
     <nav>{move||{track();read(|a|view!{{(!a.prefs.side).then(||bar(a,&["side"]))}{navigation(a)}<div class="crumbs">{crumbs(a)}</div>})}}
-    <div class="search">{icon("search")}<input id="search" autocomplete="off" aria-label=move||{track();read(|a|a.tr("Пошук|Search").to_owned())} placeholder=move||{track();read(|a|a.tr("Пошук   Ctrl+F|Search   Ctrl+F").to_owned())} on:input=move |_|search_input()/>{move||{track();read(|a|(!a.loc().text.is_empty()).then(||bar(a,&["clear"])))}}</div>
+    <div class="search">{icon("search")}<input id="search" autocomplete="off" aria-label=move||{track();read(|a|a.tr("Пошук|Search").to_owned())} placeholder=move||{track();read(|a|format!("{}   {}",a.tr("Пошук|Search"),COMMANDS.iter().find(|c|c.0=="search").map_or("",|c|key_for(a,c))))} on:input=move |_|search_input()/>{move||{track();read(|a|(!a.loc().text.is_empty()).then(||bar(a,&["clear"])))}}{move||{track();read(|a|bar(a,&["content"]))}}</div>
     {move||{track();read(|a|{
         let item=a.pane().current();
         view!{
@@ -411,18 +411,23 @@ pub fn Root() -> impl IntoView {
     {move||{track();read(|a|{if a.modal=="plan"{view!{<div class="right planner">{plan_view(a)}</div>}.into_any()}else if a.prefs.info{track_preview();view!{<div class="right"><div class="handle" data-resize="right" tabindex="0" role="separator" aria-label="Inspector width" aria-orientation="vertical" on:dblclick=move |_|{change(|a|a.prefs.right=308);persist()}></div><div class="line inspector-title"><strong>{a.tr("Відомості|Details").to_owned()}</strong><div class="grow"></div>{(a.loc().selected.len()==1).then(||bar(a,&["quick"]))}{btn("info","x",a.tr("Закрити інспектор|Close inspector"),false)}</div>{inspector(a)}</div>}.into_any()}else{().into_any()}})}}
     </div>
     {move||{track();read(|a|(!a.message.is_empty()).then(||view!{<div class="error" role="alert">{icon("circle-alert")}<span>{a.message.clone()}</span>{bar(a,&["refresh","dismiss"])}</div>}))}}
+    {move||{track();read(|a|(a.waiting>0 && !a.running).then(||view!{<div class="waiting">{icon("history")}<span>{format!("{} · {}",a.tr("Незавершені копіювання|Unfinished transfers"),a.waiting)}</span><button data-act="queue-tool">{a.tr("Відкрити чергу|Open queue").to_owned()}{icon("arrow-right")}</button></div>}))}}
     <div id="disk-alerts"></div>
     <footer>{move||{track();read(|a|{
     let p=a.pane();let count=p.loc().selected.len();
-    view!{<span role="status" title=a.status.clone()>{if a.running{a.status.clone()}else if p.busy{a.tr("Завантаження…|Loading…").to_string()}else if count>0{format!("{count} / {}{}",p.rows.len(),p.selection.size.map(|size|format!("  ·  {}",a.bytes(Some(size)))).unwrap_or_default())}else{format!("{} {}  {}",p.rows.len(),a.tr("елем. |items"),a.status)}}</span>
+    view!{<span role="status" title=a.status.clone()>{if a.running{a.status.clone()}else if p.busy{a.tr(if p.loc().text.starts_with("content:"){"Пошук у вмісті файлів…|Searching file contents…"}else{"Завантаження…|Loading…"}).to_string()}else if count>0{format!("{count} / {}{}",p.rows.len(),p.selection.size.map(|size|format!("  ·  {}",a.bytes(Some(size)))).unwrap_or_default())}else{format!("{} {}  {}",p.rows.len(),a.tr("елем. |items"),a.status)}}</span>
     {(p.omitted>0).then(||format!(" · {} {}",p.omitted,a.tr("пропущено|skipped")))}
     <div class="grow"></div>
-    {a.prefs.split.then(||btn(&format!("activate:{}",1-a.active),"split","F6",false))}
+    {(p.busy&&!p.loc().text.is_empty()).then(||btn("clear","x",a.tr("Припинити пошук|Cancel search"),true))}
+    {a.prefs.split.then(||bar(a,&["switchpane"]))}
     {(p.loc().mode==1).then(||view!{<input aria-label="Zoom" data-option="zoom" type="range" min="40" max="160" value=a.prefs.zoom/>})}
+    {(a.running && a.transfer_active).then(||btn("pausetransfer","",a.tr(if a.paused{"Продовжити|Resume"}else{"Пауза|Pause"}),true))}
     {a.running.then(||commands(a,&["stop"]))}<button id="queue-tool" title=a.tr("Черга копіювання|Copy queue").to_owned()>{icon("copy")}{a.tr("Черга|Queue").to_owned()}</button>{bar(a,&["journal"])}{btn("shelf","inbox",&format!("{}  {}",a.tr("Полиця|Shelf"),a.shelf.len()),true)}}
     })}}</footer>
     </article>
     <input hidden id="tool-go" on:change=move |_|{let path=input("tool-go").value();if path.is_empty(){refresh()}else{go(&path)}}/>
+    <input hidden id="compare-plan" on:change=move |_|tools::decisions()/>
+    <input hidden id="refresh-queue" on:change=move |_|tools::queue_status()/>
     <dialog id="workbench"></dialog>
     <input hidden id="tool-selection" on:input=move |_|{input("tool-selection").set_value(&read(|a|serde_json::to_string(&a.pane().chosen().iter().map(|e|&e.path).collect::<Vec<_>>()).unwrap()))}/>
     <button hidden id="batch-rename"></button>
@@ -432,9 +437,17 @@ pub fn Root() -> impl IntoView {
     </main>}
 }
 
+pub const PLAN_PAGE: usize = 64;
 fn plan_view(a: &App) -> AnyView {
     let p = &a.plan;
     let n = p.steps.len().saturating_sub(a.excluded.len());
+    let start = a.plan_start;
+    let len = if p.action == "zip" {
+        a.work.len()
+    } else {
+        p.steps.len()
+    };
+    let end = (start + PLAN_PAGE).min(len);
     let blocked = a.planning
         || n == 0
         || p.steps
@@ -443,6 +456,7 @@ fn plan_view(a: &App) -> AnyView {
             .any(|(i, s)| !a.excluded.contains(&i) && !s.error.is_empty());
     let verb = a.tr(match p.action.as_str() {
         "move" => "Перемістити|Move",
+        "delete" => "До кошика Viter|Move to Viter Trash",
         "undo" => "Скасувати зміни|Undo changes",
         "copy" => "Копіювати|Copy",
         "rename" => "Перейменувати|Rename",
@@ -452,16 +466,24 @@ fn plan_view(a: &App) -> AnyView {
     view!{
  <div class="line"><h2>{if a.rule>0&&matches!(p.action.as_str(),"move"|"copy"){a.tr("Розкласти|Organize").to_owned()}else{verb.to_owned()}}</h2><div class="grow"></div>{btn("cancel","x",a.tr("Закрити|Close"),false)}</div>
  {matches!(p.action.as_str(),"move"|"copy").then(||view!{
- <div class="line"><input id="destination" aria-label="Destination" value=a.dest.clone()/>{btn("destination","check",a.tr("Оновити план|Update plan"),false)}</div>
+ <div class="line"><input id="destination" aria-label="Destination" value=a.draft_root.as_ref().unwrap_or(&a.dest).clone() on:input=move|ev|edit(|a|a.draft_root=Some(event_target_value(&ev)))/>{btn("destination","check",a.tr("Оновити план|Update plan"),false)}</div>
  <div class="group">{["Разом|Flat","Тип|Type","Місяць|Month","Тег|Tag"].iter().enumerate().map(|(i,s)|toggle(&format!("rule:{i}"),"",a.tr(s),a.rule==i,true)).collect_view()}
  {btn("method","",a.tr(if p.action=="move"{"Копіювати натомість|Switch to copy"}else{"Перемістити натомість|Switch to move"}),true)}</div>})}
  {matches!(p.action.as_str(),"rename"|"copy"|"move").then(||btn("updateplan","refresh-cw",a.tr("Перевірити адреси|Validate paths"),true))}
  <div class="sub">{format!("{} {} · {}",n,a.tr("елем.|items"),a.bytes(Some(p.steps.iter().enumerate().filter(|(i,_)|!a.excluded.contains(i)).filter_map(|(_,s)|s.source.size).sum())))}</div>
- {(p.action=="zip").then(||view!{<div class="archive-inputs">{a.work.iter().map(|e|view!{<small title=e.path.clone()>{e.path.clone()}</small>}).collect_view()}</div>})}
- <div class="steps">{p.steps.iter().enumerate().map(|(i,s)|view!{
+ {(len>PLAN_PAGE).then(||view!{<div class="line plan-pages">
+ <button disabled=start==0 data-act="previous-steps" aria-label=a.tr("Попередня сторінка|Previous page").to_owned()>{icon("arrow-left")}</button>
+ <span>{format!("{}–{} / {}",start+1,end,len)}</span>
+ <button disabled=end==len data-act="next-steps" aria-label=a.tr("Наступна сторінка|Next page").to_owned()>{icon("arrow-right")}</button>
+ </div>})}
+ {(p.action=="zip").then(||view!{<div class="archive-inputs">{a.work.iter().skip(start).take(PLAN_PAGE).map(|e|view!{<small title=e.path.clone()>{e.path.clone()}</small>}).collect_view()}</div>})}
+ {(p.action=="delete").then(||view!{<div class="trash-note">{a.tr("Файли перемістяться до прихованої папки .Viter Trash поруч з оригіналами. Повернути їх можна командою «Скасувати останню операцію».|Files move to a hidden .Viter Trash folder beside the originals. Use Undo last operation to restore them.").to_owned()}</div>})}
+ {let count=p.steps.iter().filter(|s|s.conflict&&s.error.is_empty()).count();
+ (count>0).then(||view!{<button class="compare-plan" disabled=a.planning data-act="compareplan">{icon("files")}{format!("{} · {count}",a.tr("Порівняти конфлікти|Compare conflicts"))}{icon("arrow-right")}</button>})}
+ <div class="steps">{p.steps.iter().enumerate().skip(if p.action=="zip"{0}else{start}).take(PLAN_PAGE).map(|(i,s)|view!{
  <div class="step"><input type="checkbox" aria-label=s.source.name.clone() checked=!a.excluded.contains(&i) data-act=format!("exclude:{i}")/><div><b title=s.source.path.clone()>{s.source.name.clone()}</b><small>{format!("→ {}",s.dest)}</small>
- {matches!(p.action.as_str(),"rename"|"copy"|"move").then(||view!{<details><summary>{a.tr("Змінити адресу|Edit destination").to_owned()}</summary><input aria-label="Destination" id=format!("out{i}") value=s.dest.clone()/></details>})}
- {(p.action=="rename"&&!s.source.dir&&s.dest.rsplit_once('.').map_or("",|x|x.1).to_lowercase()!=s.source.ext).then(||view!{<em>{a.tr("Зміниться розширення|Extension will change").to_owned()}</em>})}{s.conflict.then(||view!{<strong>{a.tr("Зберегти обидва|Keep both").to_owned()}</strong>})}<em>{s.error.clone()}</em></div></div>}).collect_view()}</div>
+ {matches!(p.action.as_str(),"rename"|"copy"|"move").then(||view!{<details><summary>{a.tr("Змінити адресу|Edit destination").to_owned()}</summary><input aria-label="Destination" id=format!("out{i}") value=a.draft_paths.get(&i).unwrap_or(&s.dest).clone() on:input=move|ev|edit(|a|{let v=event_target_value(&ev);if v==a.plan.steps[i].dest{a.draft_paths.remove(&i);}else{a.draft_paths.insert(i,v);}})/></details>})}
+ {(p.action=="rename"&&!s.source.dir&&s.dest.rsplit_once('.').map_or("",|x|x.1).to_lowercase()!=s.source.ext).then(||view!{<em>{a.tr("Зміниться розширення|Extension will change").to_owned()}</em>})}{s.conflict.then(||view!{<strong>{a.tr(if a.excluded.contains(&i){"Пропустити|Skip"}else{"Зберегти обидва|Keep both"}).to_owned()}</strong>})}<em>{s.error.clone()}</em></div></div>}).collect_view()}</div>
  <button disabled=blocked class="primary" data-act="execute">{format!("{verb} · {n}")}</button>
  }.into_any()
 }
@@ -492,6 +514,7 @@ fn context_menu(a: &App) -> AnyView {
         if count == 1 {
             groups.push(vec!["reveal", "props"])
         }
+        groups.push(vec!["delete"]);
     }
     view!{<div class="menu">{groups.into_iter().map(|items|view!{
         <div class="context-group">{items.into_iter().filter_map(|id|COMMANDS.iter().find(|c|c.0==id)).map(|c|view!{
@@ -539,22 +562,29 @@ fn dialog_content(a: &App) -> AnyView {
  "report"|"confirmimport"=>view!{<pre>{a.form.clone()}</pre>{(m=="confirmimport").then(||btn("confirmimport","check",a.tr("Застосувати|Apply"),true))}}.into_any(),
  "updates"=>updates::panel(a),
  "settings"=>settings(a),
+ "content"=>tools::search_dialog(a),
+ "shortcut"=>view!{
+ <strong>{label(a,&a.shortcut)}</strong>
+ <input id="value" aria-label=title.clone() readonly value=a.form.clone() placeholder=a.tr("Без комбінації|Unassigned").to_owned()/>
+ <small>{a.tr("Натисніть потрібні клавіші. Backspace прибирає комбінацію, Enter зберігає.|Press the desired keys. Backspace clears the shortcut, Enter saves.").to_owned()}</small>
+ <div id="key-warning" role="alert"></div>
+ <div class="line">{btn("default-key","refresh-cw",a.tr("Стандартна|Default"),true)}<div class="grow"></div><button id="apply" class="primary" data-act="apply">{a.tr("Зберегти|Save").to_owned()}</button></div>
+ }.into_any(),
  "sort"=>view!{<div class="menu">{["Релевантність|Relevance","Назва|Name","Змінено|Modified","Тип|Type","Розмір|Size","Теги|Tags","Папка|Folder"].iter().enumerate().map(|(i,s)|toggle(&format!("sortby:{i}"),"",a.tr(s),a.loc().sort==i as u8,true)).collect_view()}</div>}.into_any(),
  "shelf"=>view!{{a.shelf.iter().enumerate().map(|(i,e)|view!{<div class="line">{graphic(a,e)}<span>{e.path.clone()}</span>{btn(&format!("remove:{i}"),"x",a.tr("Прибрати|Remove"),false)}</div>}).collect_view()}
  {if a.shelf.is_empty(){view!{<p>{a.tr("Виберіть файли та натисніть Ctrl+Shift+P|Select files and press Ctrl+Shift+P").to_owned()}</p>}.into_any()}else{view!{<div class="group">{commands(a,&["shelfcopy","shelfmove","shelfzip","shelfclear"])}</div>}.into_any()}}}.into_any(),
  "more"|"palette"|"tabmenu"|"keys"=>{
- let mut ids=vec!["mkdir","file","paste","pin","save","remember","forgetview","saveworkspace","loadworkspace","compare","undo","journal","settings","palette"];
- if !a.loc().selected.is_empty(){ids.splice(0..0,["open","quick","copy","cut","copyPath","collect","rename","tags","duplicate","zip","props","reveal"]);if a.loc().selected.len()>1{ids.extend(["organize","duplicates"])}
+ let mut ids=vec!["content","mkdir","file","paste","pin","save","remember","forgetview","saveworkspace","loadworkspace","compare","undo","journal","settings","palette"];
+ if !a.loc().selected.is_empty(){ids.splice(0..0,["delete","open","quick","copy","cut","copyPath","collect","rename","tags","duplicate","zip","props","reveal"]);if a.loc().selected.len()>1{ids.extend(["organize","duplicates"])}
  if a.loc().selected.len()==1{ids.insert(1,"openwith")}
  if a.prefs.split{ids.extend(["othercopy","othermove"])}
  if a.pane().current().is_some_and(|e|e.ext=="zip"){ids.push("extract")}}
  if m=="tabmenu"{ids=vec!["newtab","tabpin","tableft","tabright","close","reopen"]}
- if m=="palette"||m=="keys"{ids=COMMANDS.iter().filter(|c|m=="keys"||(!["dismiss","stop","restore","shelfcopy","shelfmove","shelfclear","shelfzip","reset"].contains(&c.0)&&(!["open","openwith","quick","copy","cut","copyPath","collect","rename","tags","duplicate","zip","props","reveal","organize","duplicates","othercopy","othermove","extract"].contains(&c.0)||ids.contains(&c.0)))).map(|c|c.0).collect()}
+ if m=="palette"||m=="keys"{ids=COMMANDS.iter().filter(|c|!["dismiss","stop","restore","shelfcopy","shelfmove","shelfclear","shelfzip","reset"].contains(&c.0)&&(m=="keys"||(!["delete","open","openwith","quick","copy","cut","copyPath","collect","rename","tags","duplicate","zip","props","reveal","organize","duplicates","othercopy","othermove","extract"].contains(&c.0)||ids.contains(&c.0)))).map(|c|c.0).collect()}
  view!{
- {matches!(m,"palette"|"keys").then(||view!{<input id="value" placeholder="…" on:input=move |_|{
- let s=input("value").value().to_lowercase();let buttons=document().get_elements_by_class_name("cmd");for i in 0..buttons.length(){let b=buttons.item(i).unwrap().unchecked_into::<web_sys::HtmlElement>();b.set_hidden(!b.text_content().unwrap_or_default().to_lowercase().contains(&s))}
- }/>})}
- <div class="menu">{ids.iter().filter_map(|id|COMMANDS.iter().find(|c|c.0==*id)).map(|c|view!{<button class="cmd" data-act=if m=="keys"{format!("shortcut:{}",c.0)}else{c.0.to_string()}>{icon(c.2)}{a.tr(c.1).to_owned()}<kbd>{key_for(a,c).to_string()}</kbd></button>}).collect_view()}</div>}.into_any()
+ {matches!(m,"palette"|"keys").then(||view!{<input id="value" placeholder=a.tr("Команда або комбінація клавіш…|Command or shortcut…").to_owned() on:input=move |_|tools::filter_commands()/>
+ <small id="no-commands" hidden>{a.tr("Нічого не знайдено|No matching commands").to_owned()}</small>})}
+ <div class="menu">{ids.iter().filter_map(|id|COMMANDS.iter().find(|c|c.0==*id)).map(|c|view!{<button class="cmd" data-keywords=format!("{} {}",c.0,c.1) data-act=if m=="keys"{format!("shortcut:{}",c.0)}else{c.0.to_string()}>{icon(c.2)}{a.tr(c.1).to_owned()}<kbd>{key_for(a,c).to_string()}</kbd></button>}).collect_view()}</div>}.into_any()
  },
  "export"=>view!{<textarea readonly>{a.form.clone()}</textarea>}.into_any(),
  _=>view!{<form on:submit=move|e|e.prevent_default()>

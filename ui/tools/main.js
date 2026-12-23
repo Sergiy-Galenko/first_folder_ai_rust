@@ -31,6 +31,7 @@ import {
   history,
   monitor,
 } from "./files.js";
+import { initComparison } from "./conflicts.js";
 import { assistant } from "./ai.js";
 
 const tools = {
@@ -254,6 +255,7 @@ function init() {
     setTimeout(init, 100);
     return;
   }
+  initComparison();
   watchRows();
   for (const event of [
     "keydown",

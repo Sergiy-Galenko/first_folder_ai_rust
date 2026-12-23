@@ -24,6 +24,7 @@ enum Rule {
 #[derive(Default, Debug)]
 pub struct Search {
     rules: Vec<(bool, Rule)>,
+    content: Vec<(bool, String)>,
     pub root: Option<String>,
     pub chips: Vec<String>,
 }
@@ -33,14 +34,39 @@ static TOKENS: LazyLock<Regex> = LazyLock::new(|| {
 fn date(s: &str) -> Result<NaiveDate> {
     Ok(NaiveDate::parse_from_str(s, "%Y-%m-%d")?)
 }
-fn size(s: &str) -> Result<Rule> {
+fn comparison(s: &str) -> (&str, &str) {
     let s = s.trim();
     let op = [">=", "<=", ">", "<", "="]
         .into_iter()
         .find(|&op| s.starts_with(op))
         .unwrap_or("");
-    let body = s[op.len()..].replace(',', ".").replace(' ', "");
-    let n = body.find(char::is_alphabetic).unwrap_or(body.len());
+    (op, s[op.len()..].trim())
+}
+fn dates(s: &str) -> Result<(NaiveDate, NaiveDate)> {
+    let (min, max) = (NaiveDate::MIN, NaiveDate::MAX);
+    let (a, b) = if let Some((a, b)) = s.split_once("..") {
+        ensure!(!a.is_empty() || !b.is_empty(), "Date");
+        (
+            if a.is_empty() { min } else { date(a)? },
+            if b.is_empty() { max } else { date(b)? },
+        )
+    } else {
+        let (op, rest) = comparison(s);
+        let day = date(rest)?;
+        match op {
+            ">" => (day.succ_opt().ok_or_else(|| anyhow::anyhow!("Date"))?, max),
+            ">=" => (day, max),
+            "<" => (min, day.pred_opt().ok_or_else(|| anyhow::anyhow!("Date"))?),
+            "<=" => (min, day),
+            _ => (day, day),
+        }
+    };
+    ensure!(a <= b, "Date");
+    Ok((a, b))
+}
+fn bytes(s: &str) -> Result<f64> {
+    let body = s.replace(',', ".").replace(' ', "");
+    let n = body.trim_end_matches(char::is_alphabetic).len();
     let scale = match &body[n..] {
         "" | "b" | "б" => 1,
         "kb" | "кб" => 1000,
@@ -53,6 +79,26 @@ fn size(s: &str) -> Result<Rule> {
     };
     let x = body[..n].parse::<f64>()? * scale as f64;
     ensure!(x.is_finite() && x >= 0. && x < u64::MAX as f64, "Size");
+    Ok(x)
+}
+fn size(s: &str) -> Result<Rule> {
+    if let Some((a, b)) = s.split_once("..") {
+        ensure!(!a.is_empty() || !b.is_empty(), "Size");
+        let start = if a.is_empty() {
+            0
+        } else {
+            bytes(a)?.ceil() as u64
+        };
+        let end = if b.is_empty() {
+            u64::MAX
+        } else {
+            bytes(b)? as u64
+        };
+        ensure!(start <= end, "Size");
+        return Ok(Rule::Size(start..=end));
+    }
+    let (op, rest) = comparison(s);
+    let x = bytes(rest)?;
     // A decimal threshold may fall between two whole-byte file sizes.
     let floor = x as u64;
     let ceil = x.ceil() as u64;
@@ -65,6 +111,28 @@ fn size(s: &str) -> Result<Rule> {
         _ => ceil..=floor,
     }))
 }
+
+fn normalize_text(input: &str) -> String {
+    let mut text = String::with_capacity(input.len());
+    let mut space = false;
+    for c in input.chars() {
+        if c.is_whitespace() {
+            space = !text.is_empty();
+            continue;
+        }
+        if space {
+            text.push(' ');
+            space = false;
+        }
+        match c {
+            '’' | 'ʼ' | '‘' => text.push('\''),
+            '\u{ad}' => {}
+            _ => text.extend(c.to_lowercase()),
+        }
+    }
+    text
+}
+
 impl Search {
     pub fn parse(input: &str, today: NaiveDate) -> Result<Self> {
         ensure!(
@@ -82,6 +150,17 @@ impl Search {
             let parts: Vec<_> = s.split_whitespace().collect();
             let rule = if raw.starts_with('"') {
                 Rule::Name(value)
+            } else if let Some((prefix, text)) = s.split_once(':')
+                && matches!(prefix, "content" | "text" | "вміст" | "зміст" | "текст")
+            {
+                let phrase = normalize_text(text);
+                ensure!(!phrase.is_empty(), "Введіть текст • Enter a phrase");
+                ensure!(
+                    phrase.len() <= 4096 && out.content.len() < 16,
+                    "Content filter limit"
+                );
+                out.content.push((neg, phrase));
+                continue;
             } else if s.starts_with("in:") {
                 ensure!(!neg && out.root.is_none(), "in:");
                 out.root = Some(original[3..].to_owned());
@@ -99,7 +178,10 @@ impl Search {
                 };
                 let start = date(&format!("{year}-{:02}-01", m + 1))?;
                 Rule::Date(false, start, start + chrono::Months::new(1) - Days::new(1))
-            } else if let Some(x) = s.strip_prefix("size:") {
+            } else if let Some(x) = s
+                .strip_prefix("size:")
+                .or_else(|| s.strip_prefix("розмір:"))
+            {
                 size(x)?
             } else if matches!(
                 parts.as_slice(),
@@ -117,11 +199,15 @@ impl Search {
             } else if let Some(x) = s
                 .strip_prefix("modified:")
                 .or_else(|| s.strip_prefix("created:"))
+                .or_else(|| s.strip_prefix("змінено:"))
+                .or_else(|| s.strip_prefix("створено:"))
             {
-                let (a, b) = x.split_once("..").unwrap_or((x, x));
-                let (a, b) = (date(a)?, date(b)?);
-                ensure!(a <= b, "Date");
-                Rule::Date(s.starts_with("created:"), a, b)
+                let (a, b) = dates(x)?;
+                Rule::Date(
+                    s.starts_with("created:") || s.starts_with("створено:"),
+                    a,
+                    b,
+                )
             } else if let Some(x) = s.strip_prefix("ext:") {
                 let exts: Vec<_> = x
                     .split(',')
@@ -132,12 +218,20 @@ impl Search {
             } else if let Some(x) = s.strip_prefix("tag:") {
                 ensure!(!x.trim().is_empty(), "tag:Архів");
                 Rule::Tag(x.into())
-            } else if let Some(x) = s.strip_prefix("kind:") {
+            } else if let Some(x) = s
+                .strip_prefix("kind:")
+                .or_else(|| s.strip_prefix("type:"))
+                .or_else(|| s.strip_prefix("тип:"))
+            {
                 Rule::Kind(
                     match x {
-                        "photo" | "image" => "image",
-                        "audio" => "music",
-                        "document" => "file-text",
+                        "photo" | "image" | "фото" | "зображення" => "image",
+                        "audio" | "аудіо" => "music",
+                        "document" | "документ" => "file-text",
+                        "code" | "код" => "file-code",
+                        "архів" => "archive",
+                        "відео" => "video",
+                        "папка" => "folder",
                         _ => x,
                     }
                     .into(),
@@ -158,6 +252,23 @@ impl Search {
             out.rules.push((neg, rule));
         }
         Ok(out)
+    }
+
+    pub fn needs_text(&self) -> bool {
+        !self.content.is_empty()
+    }
+
+    pub fn supports_text(ext: &str) -> bool {
+        matches!(ext, "pdf" | "docx") || crate::preview::document::plain_text(ext)
+    }
+
+    pub fn matches_content(&self, e: &Entry, check: &dyn Fn() -> Result<()>) -> Result<bool> {
+        let text = normalize_text(&crate::preview::document::read(e, check)?);
+        check()?;
+        Ok(self
+            .content
+            .iter()
+            .all(|(negative, term)| *negative != text.contains(term)))
     }
     pub fn trigram(&self) -> Option<String> {
         self.rules
@@ -217,6 +328,34 @@ impl Search {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn content_with_metadata_filters() {
+        let parse = |text| Search::parse(text, date("2026-12-14").unwrap());
+        let e = Entry {
+            ext: "pdf".into(),
+            size: Some(5_000_000),
+            modified: "2026-12-14 14:00".into(),
+            created: "2026-01-01 06:30".into(),
+            ..Default::default()
+        };
+        let query = parse(r#"content:"план проєкту" kind:document modified:>=2026-12-14 created:..2026-01-01 size:5MB..20MB"#).unwrap();
+        assert!(query.matches(&e));
+        assert!(query.needs_text());
+        assert_eq!(query.chips.len(), 5);
+        assert!(query.trigram().is_none());
+        assert!(
+            parse("тип:документ розмір:..5MB змінено:<=2026-12-14 створено:2026-01-01..")
+                .unwrap()
+                .matches(&e)
+        );
+        assert!(!parse("modified:>2026-12-14").unwrap().matches(&e));
+        assert!(!parse("size:..4MB").unwrap().matches(&e));
+        assert!(parse("size:20MB..2MB").is_err());
+        assert!(parse("created:..").is_err());
+        assert!(parse(r#"content:" ""#).is_err());
+        assert!(!parse(r#""content:example""#).unwrap().needs_text());
+    }
+
     #[test]
     fn inclusive_size_filters_and_extensions() {
         let parse = |s| Search::parse(s, date("2026-12-14").unwrap());

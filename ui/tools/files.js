@@ -18,6 +18,7 @@ import {
   fail,
   name,
 } from "./base.js";
+import { compare } from "./conflicts.js";
 const join = (p, s) => p.replace(/\\+$/, "") + "\\" + s;
 function fileLabel(path) {
   if (!path) return "—";
@@ -193,7 +194,17 @@ export function review(v, plan, extra = []) {
     all.focus();
   };
   page(0);
-  out.append(row(apply, count), ...extra, pages);
+  const actions = row(apply, count);
+  const conflicts = steps.flatMap((s,i) => s.conflict && !s.error ? [[i,s.source,s.dest]] : []);
+  if (conflicts.length) actions.append(button(
+    t("Порівняти конфлікти", "Compare conflicts") + " · " + conflicts.length,
+    () => compare(id, conflicts, skip, selected => {
+      skip.clear();
+      for (const i of selected) skip.add(i);
+      page(offset);
+    })
+  ));
+  out.append(actions, ...extra, pages);
   return out;
 }
 export async function rename(v) {
@@ -584,7 +595,10 @@ export async function queue(v) {
       }
     }
   };
-  v.cleanup = () => clearTimeout(timer);
+  v.cleanup = () => {
+    clearTimeout(timer);
+    $("#refresh-queue")?.dispatchEvent(new Event("change",{bubbles:true}));
+  };
   v.set(
     row(rate, status),
     graph,

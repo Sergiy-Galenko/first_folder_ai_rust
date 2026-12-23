@@ -42,6 +42,7 @@ pub struct UpdateFile {
 }
 #[derive(Serialize, Deserialize)]
 pub struct Startup {
+    pub revisions: [u32; 2],
     pub version: String,
     pub tuning: Tuning,
     pub places: Vec<(String, String)>,
@@ -197,6 +198,7 @@ pub enum Request {
     Clipboard(Vec<Entry>, bool),
     Paste,
     Plan(String, Vec<Entry>, Vec<String>),
+    Conflicts(u32),
     Run(u32, Vec<usize>),
     Undo,
     Journal,
