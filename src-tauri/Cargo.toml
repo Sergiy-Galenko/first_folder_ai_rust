@@ -1,6 +1,6 @@
 [package]
 name="viter"
-version="1.2.0"
+version="1.2.1"
 edition="2024"
 [build-dependencies]
 tauri-build= { version = "2", features = [] }
@@ -29,6 +29,6 @@ webview2-com= {version="0.39",optional=true}
 windows-next= {package="windows",version="0.62",optional=true,features= ["Win32_UI_Shell", "Win32_System_Com"] }
 roxmltree = "0.21"
 tempfile="3"
-windows-sys= {version="0.61",features= ["Win32_System_IO", "Win32_System_Ioctl", "Win32_Storage_Nvme", "Win32_System_Power", "Win32_System_SystemInformation"] }
+windows-sys= {version="0.61",features= ["Win32_System_IO", "Win32_System_Ioctl", "Win32_Storage_Nvme", "Win32_System_Power", "Win32_System_SystemInformation", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging"] }
 [features]
 render-tests= ["dep:webview2-com", "dep:windows-next"]

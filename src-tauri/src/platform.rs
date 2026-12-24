@@ -13,6 +13,28 @@ use windows::{
     },
     core::{HSTRING, PCWSTR, w},
 };
+
+/// Tauri sets the small title bar icon. Use the bundled ICO for the large
+/// window icon that Windows requests for the taskbar and Alt+Tab.
+pub fn set_taskbar_icon(window: &tauri::WebviewWindow) {
+    use windows_sys::Win32::{
+        System::LibraryLoader::GetModuleHandleW,
+        UI::WindowsAndMessaging::{ICON_BIG, IDI_APPLICATION, LoadIconW, SendMessageW, WM_SETICON},
+    };
+    let Ok(hwnd) = window.hwnd() else { return };
+    // SAFETY: setup runs on the UI thread with a live window. Tauri embeds
+    // the icon as IDI_APPLICATION. LoadIconW returns a shared, process-lived icon.
+    unsafe {
+        let module = GetModuleHandleW(std::ptr::null());
+        if !module.is_null() {
+            let icon = LoadIconW(module, IDI_APPLICATION);
+            if !icon.is_null() {
+                SendMessageW(hwnd.0, WM_SETICON, ICON_BIG as usize, icon as isize);
+            }
+        }
+    }
+}
+
 pub fn path(s: &str) -> Result<&Path> {
     let p = Path::new(s);
     ensure!(

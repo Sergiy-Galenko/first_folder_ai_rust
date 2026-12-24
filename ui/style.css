@@ -198,19 +198,10 @@ aside header {
   letter-spacing: -0.4px;
 }
 .brand {
-  position: relative;
-  background: linear-gradient(145deg, #3e91ff, #1553c6 90%);
-  box-shadow: 0 2px 4px #1443a326, inset 0 1px 0 #ffffff42;
-  width: 26px;
-  height: 26px;
-  border-radius: 8px;
-}
-.brand:after {
-  content: "";
-  position: absolute;
-  inset: 5px 3px 4px;
-  background: white;
-  clip-path: polygon(0 12%, 35% 22%, 45% 64%, 51% 33%, 100% 0, 44% 100%);
+  flex: 0 0 30px;
+  width: 30px;
+  height: 30px;
+  background: url("icons/viter-files.png") center / contain no-repeat;
 }
 aside header button {
   margin-left: auto;
@@ -1024,7 +1015,7 @@ kbd {
     justify-content: center;
   }
   aside header strong,
-  .brand {
+  aside header .brand {
     display: none;
   }
   aside header button {

@@ -302,6 +302,7 @@ fn main() {
     tauri::Builder::default()
         .setup(|app| {
             let w = app.get_webview_window("main").unwrap();
+            platform::set_taskbar_icon(&w);
             let monitor = w
                 .current_monitor()
                 .ok()

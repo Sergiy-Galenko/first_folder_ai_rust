@@ -1,7 +1,7 @@
 {
   "productName": "Viter Files",
   "identifier": "ua.viter.files",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "build": {
     "beforeDevCommand": "trunk serve",
     "devUrl": "http://localhost:1420",
@@ -41,9 +41,11 @@
     "active": true,
     "resources": ["notices/*"],
     "targets": ["nsis"],
-    "icon": ["icons/icon.ico"],
+    "icon": ["icons/viter-files.ico"],
     "windows": {
       "nsis": {
+        "installerIcon": "icons/viter-files.ico",
+        "uninstallerIcon": "icons/viter-files.ico",
         "installMode": "currentUser",
         "languages": ["Ukrainian", "English"],
         "displayLanguageSelector": true
