@@ -6,7 +6,9 @@
 use crate::{platform, search::fold};
 use anyhow::{Context, Result, ensure};
 use contracts::{Entry, SemanticHit};
-use rusqlite::{Connection, OptionalExtension, params};
+#[cfg(test)]
+use rusqlite::OptionalExtension;
+use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
