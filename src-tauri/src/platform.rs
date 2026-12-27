@@ -80,8 +80,22 @@ pub fn drives() -> impl Iterator<Item = String> {
         .filter(move |i| mask & (1 << i) != 0)
         .map(|i| format!("{}:\\", (b'A' + i) as char))
 }
+/// Returns an extended-length (`\\?\` or `\\?\UNC\`) path when needed so
+/// Windows file APIs work cleanly beyond the legacy 260-character MAX_PATH limit.
+pub fn io_path(p: &Path) -> PathBuf {
+    let s = p.to_string_lossy();
+    if s.starts_with(r"\\?\") || s.len() < 240 || !p.is_absolute() {
+        return p.to_path_buf();
+    }
+    if let Some(rest) = s.strip_prefix(r"\\") {
+        PathBuf::from(format!(r"\\?\UNC\{rest}"))
+    } else {
+        PathBuf::from(format!(r"\\?\{s}"))
+    }
+}
+
 pub fn entry(p: &Path) -> Result<Entry> {
-    from_metadata(p, fs::symlink_metadata(p)?)
+    from_metadata(p, fs::symlink_metadata(io_path(p))?)
 }
 pub fn from_metadata(p: &Path, m: fs::Metadata) -> Result<Entry> {
     let date = |t: std::io::Result<std::time::SystemTime>| {
@@ -144,10 +158,12 @@ pub fn identity(p: &Path) -> Result<String> {
     ))
 }
 pub fn launch(s: &str, properties: bool) -> Result<()> {
-    if s != "shell:RecycleBinFolder" {
+    let is_shell_ns = s == "shell:RecycleBinFolder"
+        || s.starts_with("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\");
+    if !is_shell_ns {
         let p = path(s)?;
         ensure!(
-            p.exists() && (!s.starts_with(r"\\") || properties),
+            io_path(p).exists() && (!s.starts_with(r"\\") || properties),
             "Лише локальні файли • Local files only"
         );
     }
@@ -206,6 +222,27 @@ pub fn capacity(dir: &Path) -> Result<(u64, u64)> {
     unsafe { GetDiskFreeSpaceExW(&p, Some(&mut n), Some(&mut total), None)? }
     Ok((n, total))
 }
+pub fn clipboard_status() -> contracts::ClipboardStatus {
+    use clipboard_win::{Clipboard, raw};
+    let Ok(_guard) = Clipboard::new_attempts(3) else {
+        return contracts::ClipboardStatus::default();
+    };
+    let mut names = Vec::new();
+    if raw::get_file_list(&mut names).is_err() || names.is_empty() {
+        return contracts::ClipboardStatus::default();
+    }
+    let effect = raw::register_format("Preferred DropEffect")
+        .map(|f| f.get())
+        .unwrap_or_default();
+    let mut data = [0; 4];
+    let cut = effect != 0 && raw::get(effect, &mut data).is_ok() && u32::from_le_bytes(data) == 2;
+    contracts::ClipboardStatus {
+        has_files: true,
+        count: names.len(),
+        cut,
+    }
+}
+
 pub fn clipboard(items: Option<(Vec<Entry>, bool)>) -> Result<(Vec<Entry>, bool)> {
     use clipboard_win::{Clipboard, raw};
     let err = |e: clipboard_win::ErrorCode| anyhow::anyhow!("Clipboard: {e}");
@@ -227,13 +264,54 @@ pub fn clipboard(items: Option<(Vec<Entry>, bool)>) -> Result<(Vec<Entry>, bool)
     raw::get_file_list(&mut names).map_err(err)?;
     let mut data = [0; 4];
     let cut = raw::get(effect, &mut data).is_ok() && u32::from_le_bytes(data) == 2;
-    Ok((
-        names
+    let mut entries = Vec::with_capacity(names.len());
+    for raw_name in &names {
+        let normalized = raw_name
+            .strip_prefix(r"\\?\UNC\")
+            .map(|rest| format!(r"\\{rest}"))
+            .or_else(|| raw_name.strip_prefix(r"\\?\").map(str::to_owned))
+            .unwrap_or_else(|| raw_name.clone());
+        if let Ok(p) = path(&normalized)
+            && let Ok(e) = entry(p)
+        {
+            entries.push(e);
+        }
+    }
+    ensure!(
+        !entries.is_empty(),
+        "У буфері обміну немає доступних файлів|No accessible files in clipboard"
+    );
+    Ok((entries, cut))
+}
+
+/// Only the visible ancestors need handles. A share without change
+/// notifications falls back to periodic refresh rather than a busy loop.
+#[derive(Default)]
+pub struct ColumnWatches {
+    folders: std::collections::HashMap<String, (Option<Watch>, std::time::Instant)>,
+}
+impl ColumnWatches {
+    pub fn register(&mut self, path: &str, watch: Option<Watch>) {
+        if self.folders.len() >= 128 {
+            self.folders.clear();
+        }
+        self.folders
+            .insert(path.to_owned(), (watch, std::time::Instant::now()));
+    }
+
+    pub fn changed<'a>(&mut self, visible: &'a [String]) -> Vec<&'a String> {
+        self.folders.retain(|path, _| visible.contains(path));
+        visible
             .iter()
-            .map(|s| entry(path(s)?))
-            .collect::<Result<_>>()?,
-        cut,
-    ))
+            .filter(|path| {
+                self.folders.get(*path).is_none_or(|(watch, started)| {
+                    watch
+                        .as_ref()
+                        .map_or_else(|| started.elapsed().as_secs() >= 30, Watch::changed)
+                })
+            })
+            .collect()
+    }
 }
 
 pub struct Watch {
@@ -287,4 +365,34 @@ impl Drop for Watch {
             FindCloseChangeNotification(windows::Win32::Foundation::HANDLE(self.handle as _))
         };
     }
+}
+
+#[test]
+fn column_watch_reports_only_modified_visible_levels() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut watchers = ColumnWatches::default();
+    let mut visible = Vec::new();
+    for name in ["A", "B"] {
+        let folder = temp.path().join(name);
+        fs::create_dir(&folder)?;
+        let q = contracts::Query {
+            path: string(&folder)?,
+            ..Default::default()
+        };
+        let watch = Watch::new(&q).expect("local Windows directory change notification");
+        watchers.register(&q.path, Some(watch));
+        visible.push(q.path);
+    }
+    assert!(watchers.changed(&visible).is_empty());
+    fs::write(temp.path().join("B").join("new.txt"), "new")?;
+    for _ in 0..50 {
+        if !watchers.changed(&visible).is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(watchers.changed(&visible), [&visible[1]]);
+    assert!(watchers.changed(&visible[..1]).is_empty());
+    assert_eq!(watchers.folders.len(), 1);
+    Ok(())
 }

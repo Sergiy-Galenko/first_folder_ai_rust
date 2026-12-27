@@ -16,6 +16,7 @@ import {
   size,
   bridge,
   fail,
+  diagnostic,
   name,
 } from "./base.js";
 import { compare } from "./conflicts.js";
@@ -54,7 +55,7 @@ function summary(p) {
       " / " +
       p.steps.length +
       "\n" +
-      errors.map((s) => s.source.name + " · " + s.error).join("\n"),
+      errors.map((s) => s.source.name + " · " + diagnostic(s.error)).join("\n"),
   );
 }
 // A result belongs to the exact field values that produced it. Never show a
@@ -161,7 +162,7 @@ export function review(v, plan, extra = []) {
         choice,
         fileLabel(s.source.path),
         fileLabel(s.dest),
-        s.error || (s.conflict ? t("Нова назва", "New name") : "✓"),
+        diagnostic(s.error) || (s.conflict ? t("Нова назва", "New name") : "✓"),
       ];
     });
     const grid = table(
@@ -425,20 +426,60 @@ export function sync(v) {
               dest: target.value,
               both: both.checked,
             });
-            if (current())
-              return review(
-                v,
-                data.plan,
-                data.conflicts.length
-                  ? [
-                      pre(
-                        t("Конфлікти", "Conflicts") +
-                          "\n" +
-                          data.conflicts.join("\n"),
-                      ),
-                    ]
-                  : [],
-              );
+            if (current()) {
+              const extras = [];
+              if (Array.isArray(data.diff) && data.diff.length) {
+                const counts = {
+                  "only-left": 0,
+                  "only-right": 0,
+                  diff: 0,
+                  "same-date": 0,
+                };
+                for (const d of data.diff)
+                  if (counts[d.state] !== undefined) counts[d.state]++;
+                const badges = row(
+                  node("span", "wb-hint", "← " + t("Лише в джерелі: ", "Source only: ") + counts["only-left"]),
+                  node("span", "wb-hint", "→ " + t("Лише в призначенні: ", "Target only: ") + counts["only-right"]),
+                  node("span", "wb-hint", "≠ " + t("Відмінності: ", "Modified: ") + counts.diff),
+                  ...(counts["same-date"]
+                    ? [node("span", "wb-hint", "= " + t("Різна дата: ", "Date differs: ") + counts["same-date"])]
+                    : []),
+                );
+                const diffRows = data.diff.slice(0, 200).map((d) => [
+                  d.state === "only-left"
+                    ? "←"
+                    : d.state === "only-right"
+                      ? "→"
+                      : d.state === "diff"
+                        ? "≠"
+                        : "= date",
+                  d.rel,
+                  d.src_size == null ? "—" : size(d.src_size),
+                  d.dst_size == null ? "—" : size(d.dst_size),
+                ]);
+                extras.push(
+                  box(
+                    "sync-diff",
+                    badges,
+                    node(
+                      "details",
+                      "",
+                      node("summary", "", t("Таблиця різниці файлів", "File difference table") + " (" + data.diff.length + ")"),
+                      table([t("Стан", "State"), t("Шлях", "Path"), t("Джерело", "Source"), t("Ціль", "Target")], diffRows),
+                    ),
+                  ),
+                );
+              } else if (data.conflicts.length) {
+                extras.push(
+                  pre(
+                    t("Конфлікти", "Conflicts") +
+                      "\n" +
+                      data.conflicts.join("\n"),
+                  ),
+                );
+              }
+              return review(v, data.plan, extras);
+            }
           }),
         "primary",
       ),
@@ -561,7 +602,7 @@ export async function queue(v) {
               row(node("b", "", (id === q.active ? "● " : "") + label)),
               box("wb-hint", dest),
             );
-            if (error) card.append(pre(error + "\n" + temp));
+            if (error) card.append(pre(diagnostic(error) + "\n" + temp));
             if (!q.active)
               card.append(
                 row(
@@ -637,12 +678,25 @@ async function tick() {
     );
     seen = new Map(proposals.map((p) => [p.entry.path, p.entry.version]));
     if (!ready.length || !canSort()) return;
-    const p = await rpc({
-      Plan: ["move", ready.map((a) => a.entry), ready.map((a) => a.dest)],
-    });
-    const skip = p.steps.flatMap((s, i) => (s.error || s.conflict ? [i] : []));
-    if (skip.length !== ready.length && canSort())
-      await rpc({ Run: [p.id, skip] });
+    for (const kind of ["move", "copy"]) {
+      const group = ready.filter((a) => (a.action || "move") === kind);
+      if (!group.length || !canSort()) continue;
+      const p = await rpc({
+        Plan: [kind, group.map((a) => a.entry), group.map((a) => a.dest)],
+      });
+      const skip = p.steps.flatMap((s, i) => (s.error || s.conflict ? [i] : []));
+      if (skip.length !== group.length && canSort()) {
+        await rpc({ Run: [p.id, skip] });
+        const skipSet = new Set(skip);
+        for (let i = 0; i < group.length; i++) {
+          const item = group[i];
+          if (!skipSet.has(i) && item.tags) {
+            const targetEntry = { ...item.entry, path: item.dest };
+            await rpc({ Tags: [[targetEntry], item.tags] }).catch(() => {});
+          }
+        }
+      }
+    }
   } catch (e) {
     console.warn("Viter sorting unavailable");
   } finally {
@@ -665,35 +719,101 @@ export async function rules(v) {
   const list = box("wb-stack"),
     { result, clear, render } = previewArea(v);
   dir.oninput = enabled.oninput = list.oninput = clear;
-  const add = (extensions = "", folder = "") => {
+  const add = (r = {}) => {
     clear();
-    const types = field(extensions, "png,jpg");
+    const enabledRule = node("input", "");
+    enabledRule.type = "checkbox";
+    enabledRule.checked = r.enabled !== false;
+    enabledRule.ariaLabel = t("Увімкнути правило", "Enable rule");
+    const types = field(r.extensions || "", "png,jpg");
     types.ariaLabel = t(
       "Розширення через кому",
       "Extensions separated by commas",
     );
-    const dest = field(folder, t("Підпапка", "Subfolder"));
+    const dest = field(r.folder || "", t("Підпапка", "Subfolder"));
     dest.ariaLabel = dest.placeholder;
     const remove = button("×", () => {
       item.remove();
       clear();
     });
     remove.ariaLabel = remove.title = t("Прибрати правило", "Remove rule");
-    const item = row(types, dest, remove);
+    const namePat = field(r.name_pattern || "", t("Шаблон імені або regex", "Name pattern or regex"));
+    const [useRegex, regexLabel] = checked("Regex", !!r.use_regex);
+    const kindSel = select([
+      ["", t("Будь-який тип", "Any type")],
+      ["image", t("Зображення", "Images")],
+      ["document", t("Документи", "Documents")],
+      ["video", t("Відео", "Video")],
+      ["audio", t("Аудіо", "Audio")],
+      ["archive", t("Архіви", "Archives")],
+      ["code", t("Код", "Code")],
+    ]);
+    kindSel.value = r.kind || "";
+    const minMb = field(r.min_mb ?? "", t("Мін. МБ", "Min MB"));
+    minMb.type = "number";
+    minMb.min = 0;
+    minMb.step = "any";
+    const maxMb = field(r.max_mb ?? "", t("Макс. МБ", "Max MB"));
+    maxMb.type = "number";
+    maxMb.min = 0;
+    maxMb.step = "any";
+    const minAge = field(r.min_age_days ?? "", t("Вік, дні", "Age, days"));
+    minAge.type = "number";
+    minAge.min = 0;
+    minAge.step = 1;
+    const subBy = select([
+      ["", t("Без підпапки", "No subfolder")],
+      ["month", t("За місяцем (YYYY-MM)", "By month (YYYY-MM)")],
+      ["year", t("За роком (YYYY)", "By year (YYYY)")],
+      ["ext", t("За розширенням", "By extension")],
+    ]);
+    subBy.value = r.subfolder_by || "";
+    const actSel = select([
+      ["move", t("Перемістити", "Move")],
+      ["copy", t("Копіювати", "Copy")],
+    ]);
+    actSel.value = r.action === "copy" ? "copy" : "move";
+    const autoTags = field(r.tags || "", t("Авто-теги (через кому)", "Auto-tags (comma-separated)"));
+    const adv = node(
+      "details",
+      "wb-rule-adv",
+      node("summary", "", t("Розширені умови", "Advanced conditions")),
+      row(kindSel, namePat, regexLabel),
+      row(minMb, maxMb, minAge),
+      row(subBy, actSel, autoTags),
+    );
+    const hasAdv = !!(r.name_pattern || r.kind || r.min_mb != null || r.max_mb != null || r.min_age_days != null || r.subfolder_by || r.tags || r.action === "copy");
+    if (hasAdv) adv.open = true;
+    const item = box("wb-rule-card", row(enabledRule, types, dest, remove), adv);
+    item._fields = { enabledRule, types, dest, namePat, useRegex, kindSel, minMb, maxMb, minAge, subBy, actSel, autoTags };
     list.append(item);
   };
   for (const r of saved?.rule || [
     { extensions: "png,jpg,jpeg,webp", folder: t("Зображення", "Images") },
     { extensions: "pdf,docx,txt", folder: t("Документи", "Documents") },
   ])
-    add(r.extensions, r.folder);
+    add(r);
+  const optNum = (el) => (el.value.trim() === "" ? null : Number(el.value));
   const config = () => ({
     dest: dir.value,
     enabled: enabled.checked,
-    rule: [...list.children].map((el) => ({
-      extensions: el.children[0].value,
-      folder: el.children[1].value,
-    })),
+    rule: [...list.children].map((el) => {
+      const f = el._fields;
+      return {
+        enabled: f.enabledRule.checked,
+        extensions: f.types.value,
+        folder: f.dest.value,
+        name_pattern: f.namePat.value,
+        use_regex: f.useRegex.checked,
+        kind: f.kindSel.value,
+        min_mb: optNum(f.minMb),
+        max_mb: optNum(f.maxMb),
+        min_age_days: optNum(f.minAge),
+        subfolder_by: f.subBy.value,
+        action: f.actSel.value,
+        tags: f.autoTags.value,
+      };
+    }),
   });
   const preview = () =>
     render(async (current) => {
@@ -730,8 +850,13 @@ export async function rules(v) {
             : String(matches.length),
         ),
         table(
-          [t("Файл", "File"), t("Куди", "Destination")],
-          matches.slice(0, 200).map((p) => [p.entry.name, p.dest]),
+          [t("Дія", "Action"), t("Файл", "File"), t("Куди", "Destination"), t("Теги", "Tags")],
+          matches.slice(0, 200).map((p) => [
+            p.action === "copy" ? t("Копія", "Copy") : t("Переміщ.", "Move"),
+            p.entry.name,
+            p.dest,
+            p.tags || "—",
+          ]),
         ),
       );
     });

@@ -35,10 +35,36 @@ jobs:
           New-Item -ItemType Directory -Path assets
           Copy-Item -LiteralPath $exe.FullName -Destination "assets/Viter-Files-$version-x64.exe"
           Copy-Item -LiteralPath "target/release/bundle/nsis/Viter Files_${version}_x64-setup.exe" -Destination "assets/Viter-Files-$version-x64-setup.exe"
+      - name: Sign Windows binaries (optional PFX secret)
+        env:
+          WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem -LiteralPath assets -Filter *.exe | ForEach-Object { $_.FullName })
+          if (-not $env:WINDOWS_CERT_PFX_BASE64) {
+            Write-Warning "WINDOWS_CERT_PFX_BASE64 is not configured; release binaries remain unsigned."
+            exit 0
+          }
+          $pfx = Join-Path $env:RUNNER_TEMP "viter-codesign.pfx"
+          try {
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX_BASE64))
+            ./scripts/sign-windows.ps1 -Files $files -PfxPath $pfx -PfxPassword $env:WINDOWS_CERT_PASSWORD
+          } finally {
+            if (Test-Path -LiteralPath $pfx) { Remove-Item -LiteralPath $pfx -Force }
+          }
+      - name: Generate SHA-256 checksums
+        shell: pwsh
+        run: |
+          $lines = Get-ChildItem -LiteralPath assets -Filter *.exe | Sort-Object Name | ForEach-Object {
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)"
+          }
+          $lines | Set-Content -Encoding utf8 assets/SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
           name: windows-exe
-          path: assets/*.exe
+          path: assets/*
           if-no-files-found: error
           retention-days: 2
 
@@ -51,9 +77,9 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: windows-exe
-      - name: Attach binaries without replacing existing files
+      - name: Attach binaries and checksums without replacing existing files
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
-        run: gh release upload "$RELEASE_TAG" Viter-Files-*.exe
+        run: gh release upload "$RELEASE_TAG" Viter-Files-*.exe SHA256SUMS.txt

@@ -13,6 +13,8 @@
     "windows": [
       {
         "title": "Viter Files",
+        "transparent": true,
+        "backgroundColor": "#00000000",
         "width": 1440,
         "height": 900,
         "minWidth": 600,
@@ -30,6 +32,12 @@
           "permissions": [
             "allow-request",
             "allow-media",
+            "allow-drag-out",
+            "core:window:allow-set-decorations",
+            "core:window:allow-start-dragging",
+            "core:window:allow-close",
+            "core:window:allow-minimize",
+            "core:window:allow-toggle-maximize",
             "core:event:allow-listen",
             "core:event:allow-unlisten"
           ]

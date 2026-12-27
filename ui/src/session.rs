@@ -57,7 +57,7 @@ thread_local! { static WRITER: RefCell<Writer>=RefCell::default(); }
 
 pub fn restore(a: &mut App, raw: Option<&String>) {
     WRITER.with_borrow_mut(|w| w.ready = true);
-    if a.prefs.private || !a.prefs.session {
+    if a.private_session || a.prefs.private || !a.prefs.session {
         return;
     }
     let Some(s) = raw.and_then(|raw| serde_json::from_str::<Session>(raw).ok()) else {
@@ -90,7 +90,7 @@ pub fn schedule() {
 
 pub fn save_now() {
     let Some(value) = read(|a| {
-        if a.version.is_empty() {
+        if a.version.is_empty() || a.private_session {
             return None;
         }
         if a.prefs.private || !a.prefs.session {

@@ -8,7 +8,18 @@ use std::{
     fs::File,
     io::{Cursor, Read},
 };
+#[cfg(test)]
 pub fn preview(s: &str, v: &str, bound: u32) -> Result<(String, String)> {
+    preview_cached(s, v, bound, None, None)
+}
+
+pub fn preview_cached(
+    s: &str,
+    v: &str,
+    bound: u32,
+    disk: Option<&crate::cache::DiskCache>,
+    db: Option<&std::sync::Mutex<Option<rusqlite::Connection>>>,
+) -> Result<(String, String)> {
     let p = path(s)?;
     let e = entry(p)?;
     ensure!(e.version == v, "Файл змінився • File changed");
@@ -26,6 +37,21 @@ pub fn preview(s: &str, v: &str, bound: u32) -> Result<(String, String)> {
         }
         "jpg" | "jpeg" | "png" | "gif" | "webp" => {
             ensure!(e.size.unwrap_or_default() < 64 * 1024 * 1024, "64 MiB");
+            let b = bound.clamp(48, 1600);
+            let cache_key = if b <= 400
+                && let (Some(cache), Some(conn)) = (disk, db)
+            {
+                let k = crate::cache::key_for(s, v, b);
+                if let Some((mime, bytes, dims)) = cache.get(conn, &k) {
+                    return Ok((
+                        format!("data:image/{mime};base64,{}", STANDARD.encode(bytes)),
+                        dims,
+                    ));
+                }
+                Some(k)
+            } else {
+                None
+            };
             use image::{DynamicImage, ImageDecoder, ImageFormat};
             let mut decoder = image::ImageReader::open(p)?
                 .with_guessed_format()?
@@ -42,7 +68,6 @@ pub fn preview(s: &str, v: &str, bound: u32) -> Result<(String, String)> {
                 image.apply_orientation(o)
             }
             let (w, h) = (image.width(), image.height());
-            let b = bound.clamp(48, 1600);
             let small = if w.max(h) > b {
                 image.thumbnail(b, b)
             } else {
@@ -55,12 +80,14 @@ pub fn preview(s: &str, v: &str, bound: u32) -> Result<(String, String)> {
                 (ImageFormat::Jpeg, "jpeg")
             };
             small.write_to(&mut buf, format)?;
+            let raw = buf.into_inner();
+            let dims = format!("{w} × {h}");
+            if let (Some(k), Some(cache), Some(conn)) = (cache_key, disk, db) {
+                cache.put(conn, &k, mime, &dims, &raw);
+            }
             Ok((
-                format!(
-                    "data:image/{mime};base64,{}",
-                    STANDARD.encode(buf.into_inner())
-                ),
-                format!("{w} × {h}"),
+                format!("data:image/{mime};base64,{}", STANDARD.encode(raw)),
+                dims,
             ))
         }
         ext if document::plain_text(ext) => {

@@ -82,7 +82,7 @@ pub fn configure(db: &Connection, p: &Tuning) -> Result<()> {
 
 pub fn saved(db: &Connection) -> Result<BTreeMap<String, String>> {
     let mut stmt = db.prepare(
-        "SELECT k,v FROM prefs WHERE k IN ('settings','@pins','@recent','smart','folders','@session')",
+        "SELECT k,v FROM prefs WHERE k IN ('settings','@pins','@recent','@shelf','smart','folders','folder-colors','folder-icons','wallpaper','@session','cache_mib')",
     )?;
     Ok(stmt
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?

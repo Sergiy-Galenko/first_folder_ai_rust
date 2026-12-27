@@ -1,0 +1,129 @@
+/* The WebView and the window both keep their alpha channel. One surface covers
+   the window, so wallpapers line up across toolbars, panes and sidebars. */
+html, body { background: transparent; }
+main { isolation: isolate; position: relative; background: transparent; }
+#wallpaper {
+  --surface: 80%;
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  pointer-events: none;
+  background: transparent center / cover no-repeat;
+}
+#wallpaper::after, #art-sample::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--canvas) var(--surface), transparent);
+}
+:is(#wallpaper, #art-sample)[data-fit="1"] { background-size: contain; }
+:is(#wallpaper, #art-sample)[data-fit="2"] { background-size: auto; background-repeat: repeat; }
+main > aside, main > article > header { background: color-mix(in srgb, var(--sidebar) 37%, transparent); }
+main .right { background: color-mix(in srgb, var(--inspector) 38%, transparent); }
+main .headers, main .miller-title { background: color-mix(in srgb, var(--inspector) 45%, transparent); }
+main .tab.current { background: color-mix(in srgb, var(--canvas) 70%, transparent); }
+main .mode3 .stage { background: color-mix(in srgb, var(--hover) 44%, transparent); }
+main .mode3 .stage .media { background: transparent; }
+@media(max-width:1279px) { main .right {background: var(--inspector);} }
+/* Shared by Leptos controls and the tools dialog, including persistent nodes. */
+.command-icon { mask-image: var(--custom-icon); }
+main[data-icons="standard"] .command-icon { mask-image: var(--standard-icon); }
+.icon-choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit,minmax(min(100%,7.5em),1fr));
+  gap: 8px;
+}
+.icon-sets h4 { margin: 4px 8px 9px; }
+.icon-sets:not(:has(button:not([hidden]))) { display: none; }
+.icon-sets button {
+  flex-direction: column;
+  position: relative;
+  padding: 13px 5px 10px;
+  border: 1px solid var(--divider);
+  border-radius: 12px;
+  font-weight: 500;
+}
+.icon-sets button.on { border-color: var(--accent); }
+.icon-sets button:focus-visible { outline-offset: 1px; }
+.icon-name { display:flex; align-items:center; gap:3px; font-size:.94em; }
+.icon-name i { width:1em; height:1em; }
+.icon-samples { display: flex; gap: 4px; align-items: center; font-size: clamp(25px,1.94em,34px); }
+.icon-samples .glyph { font-size: inherit; }
+
+/* Two sprite sheets. Sample just the painted square of each cell. */
+.viter-sprite, .personal-icon {
+  display: inline-block;
+  flex: none;
+  width: 1em;
+  height: 1em;
+  vertical-align: middle;
+  background: center / contain no-repeat;
+  pointer-events: none;
+}
+.directory-icon {
+  background-image: url("icons/viter-folders.png");
+  background-size: 330%;
+  --x1: 3.7%; --x2: 49.9%; --x3: 96.2%;
+  --y1: 6.2%; --y2: 49.4%; --y3: 93%;
+}
+.document-icon {
+  background-image: url("icons/viter-documents.png");
+  background-size: 358.286%;
+  --x1: 6.4%; --x2: 49.9%; --x3: 93.4%;
+  --y1: 7.1%; --y2: 49.9%; --y3: 92.8%;
+}
+:is(.tile-0,.tile-3,.tile-6) { background-position-x: var(--x1); }
+:is(.tile-1,.tile-4,.tile-7) { background-position-x: var(--x2); }
+:is(.tile-2,.tile-5,.tile-8) { background-position-x: var(--x3); }
+:is(.tile-0,.tile-1,.tile-2) { background-position-y: var(--y1); }
+:is(.tile-3,.tile-4,.tile-5) { background-position-y: var(--y2); }
+:is(.tile-6,.tile-7,.tile-8) { background-position-y: var(--y3); }
+.tab :is(.viter-sprite,.personal-icon), .panel-pins :is(.viter-sprite,.personal-icon),
+aside :is(.viter-sprite,.personal-icon) { font-size: 19px; flex: none; }
+.hub-row :is(.viter-sprite,.personal-icon,.folder) { font-size: 18px; flex: none; }
+:is(.hub-row,.tab,.pane > button) > span.folder,
+.tab button > span.folder, .item > span.glyph.folder { overflow: visible; }
+.modal.background,.modal.foldercolor { width:min(548px,94vw); }
+.modal.foldercolor { gap: 10px; }
+.modal.foldercolor h4 { margin: 4px 0; color: var(--muted); }
+.modal.foldercolor .folder-colors button { gap: 6px; padding: 9px 4px; }
+.modal.foldercolor .folder-colors :is(span.folder,.directory-icon,.glyph-folder) { font-size: 29px; }
+.modal.foldercolor > *, .modal.background > * { flex: none; }
+.art-panel { display:grid; gap:14px; min-width:0; }
+.art-panel label { display:flex; justify-content:space-between; font-weight:550; }
+.art-panel output { color:var(--accent); font-variant-numeric:tabular-nums; }
+.art-panel p, .modal.foldercolor p { margin:0; color:var(--muted); font-size:.92em; }
+.art-order { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+.art-order > :is(.viter-sprite,.personal-icon) { font-size:48px; }
+.art-order .pick-art { color:var(--accent); background:var(--selected); padding:8px 12px; font-weight:550; }
+.art-order p.art-warning { flex-basis:100%; color:var(--danger); }
+.art-choices { display:grid; grid-template-columns:repeat(9,minmax(0,1fr)); gap:3px; }
+.art-choices button { font-size:clamp(26px,5.5vw,38px); padding:5px 1px; min-width:0; }
+.art-choices button.on { outline:2px solid var(--accent); }
+#art-opacity { width:100%; margin:0; cursor: pointer; }
+#art-sample {
+  display:grid;
+  position:relative;
+  place-items:center;
+  border:1px solid var(--divider);
+  border-radius:12px;
+  overflow:hidden;
+  min-height:126px;
+  background:repeating-conic-gradient(#c9d3e2 0% 25%,#ecf2fa 0% 50%) center / 18px 18px;
+}
+#art-sample[data-fit="0"][style*="background-image"] {background-size:cover; background-repeat:no-repeat;}
+#art-sample[data-fit="1"][style*="background-image"] {background-size:contain; background-repeat:no-repeat;}
+#art-sample[data-fit="2"][style*="background-image"] {background-size:64px auto; background-repeat:repeat;}
+#art-sample > div {z-index:1; display:flex; align-items:center; gap:8px; font-size:18px;}
+#art-sample :is(.directory-icon,.glyph-folder,span.folder) {font-size:42px;}
+@media(max-width:640px) { .art-choices {grid-template-columns:repeat(5,1fr);} }
+@media(forced-colors: active),(prefers-reduced-transparency: reduce) {
+  main {background:var(--canvas);}
+  #wallpaper {display:none;}
+  main > aside,main > article > header,main .right {background:var(--sidebar);}
+}
+@media(forced-colors: active) {
+  .icon-sets button.on { border-color: Highlight; }
+  .personal-icon,.viter-sprite {forced-color-adjust:none;}
+  .art-choices button.on {outline-color:Highlight;}
+}

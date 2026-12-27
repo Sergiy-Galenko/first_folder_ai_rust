@@ -45,6 +45,42 @@ pub const COMMANDS: &[Command] = &[
     ),
     ("next", "Наступна вкладка|Next tab", "layers", "Ctrl+Tab"),
     ("window", "Нове вікно|New window", "plus", "Ctrl+N"),
+    (
+        "privatewindow",
+        "Нова приватна сесія|New private session",
+        "eye",
+        "",
+    ),
+    (
+        "tagmanager",
+        "Кольори й об’єднання тегів|Tag colors & merge",
+        "tags",
+        "",
+    ),
+    (
+        "remote",
+        "Віддалені сервери (SFTP / FTP / WebDAV)|Remote servers (SFTP / FTP / WebDAV)",
+        "hard-drive",
+        "",
+    ),
+    (
+        "semantic",
+        "Семантичний пошук (гібридний FTS5)|Semantic search (hybrid FTS5)",
+        "search",
+        "",
+    ),
+    (
+        "ocr",
+        "Розпізнати текст (OCR)|Recognize text (OCR)",
+        "file-text",
+        "",
+    ),
+    (
+        "folderchat",
+        "AI-чат по поточній папці|Folder-context AI chat",
+        "star",
+        "",
+    ),
     ("back", "Назад|Back", "arrow-left", "Alt+ArrowLeft"),
     ("forward", "Уперед|Forward", "arrow-right", "Alt+ArrowRight"),
     ("up", "Вгору|Up", "arrow-up", "Alt+ArrowUp"),
@@ -67,6 +103,18 @@ pub const COMMANDS: &[Command] = &[
         "До кошика Viter|Move to Viter Trash",
         "trash-2",
         "Delete",
+    ),
+    (
+        "recycle",
+        "До Кошика Windows|Move to Windows Recycle Bin",
+        "trash-2",
+        "",
+    ),
+    (
+        "shellmenu",
+        "Меню Windows (розширення)…|Windows menu (extensions)…",
+        "ellipsis",
+        "",
     ),
     ("queue-tool", "Черга копіювання|Copy queue", "copy", ""),
     ("files-tool", "Файлові операції|File tools", "files", ""),
@@ -125,6 +173,19 @@ pub const COMMANDS: &[Command] = &[
         "",
     ),
     ("settings", "Налаштування|Settings", "settings", "Ctrl+,"),
+    ("panels", "Редактор панелей|Panel editor", "panel-left", ""),
+    (
+        "foldercolor",
+        "Значок і колір папки|Folder icon and color",
+        "folder",
+        "",
+    ),
+    (
+        "background",
+        "Фон і прозорість|Background and transparency",
+        "image",
+        "",
+    ),
     ("organize", "Розкласти|Organize", "layers", ""),
     ("tags", "Теги|Tags", "tags", ""),
     ("shelf", "Полиця|Shelf", "inbox", ""),
@@ -187,7 +248,12 @@ pub const COMMANDS: &[Command] = &[
         "",
     ),
     ("restore", "Повернути попереднє|Revert", "history", ""),
-    ("reset", "Стандартні|Defaults", "refresh-cw", ""),
+    (
+        "reset",
+        "Скинути налаштування|Reset settings",
+        "refresh-cw",
+        "",
+    ),
     ("tabpin", "Закріпити вкладку ±|Pin tab ±", "pin", ""),
     ("tableft", "Вкладку ліворуч|Move tab left", "arrow-left", ""),
     (
@@ -241,7 +307,7 @@ fn activate(i: usize) {
         inspect()
     }
 }
-fn show(id: &str, initial: String) {
+pub(super) fn show(id: &str, initial: String) {
     change(|a| {
         a.modal = id.into();
         a.form = initial;
@@ -270,6 +336,7 @@ fn show(id: &str, initial: String) {
     })
 }
 pub fn close_modal() {
+    appearance::cancel();
     let _ = el("dialog").remove_attribute("style");
     el("dialog")
         .unchecked_into::<web_sys::HtmlDialogElement>()
@@ -283,6 +350,8 @@ pub fn close_modal() {
             a.draft_paths.clear();
             a.draft_root = None;
         }
+        a.comparison = None;
+        a.panel_drag = None;
         a.modal.clear();
         a.quick = Default::default();
         a.menu_at = None
@@ -346,19 +415,28 @@ fn select(i: usize, idx: usize, ctrl: bool, shift: bool) {
         }
         p.cursor_index = p.current_index();
         p.summarize();
+        if p.loc().mode == 2 && !ctrl && !shift && !p.rows[idx].dir {
+            a.prefs.info = true;
+        }
     });
     focus(&format!("list{i}"));
     inspect()
 }
 pub fn reveal_cursor() {
-    let (i, top, h) = read(|a| {
+    let (i, top, h, horizontal) = read(|a| {
         let p = a.pane();
         let idx = p.current_index().unwrap_or(0);
         let (h, c) = geometry(p, &a.prefs);
-        (a.active, idx as i32 / c * h, h)
+        (a.active, idx as i32 / c * h, h, p.loc().mode == 3)
     });
     let e = el(&format!("list{i}"));
-    if top < e.scroll_top() {
+    if horizontal {
+        if top < e.scroll_left() {
+            e.set_scroll_left(top)
+        } else if top + h > e.scroll_left() + e.client_width() {
+            e.set_scroll_left(top + h - e.client_width())
+        }
+    } else if top < e.scroll_top() {
         e.set_scroll_top(top)
     } else if top + h > e.scroll_top() + e.client_height() {
         e.set_scroll_top(top + h - e.client_height())
@@ -391,6 +469,9 @@ pub fn click(e: web_sys::MouseEvent) {
     if edit(|a| std::mem::take(&mut a.dragged)) {
         return;
     }
+    if columns::pointer(&e, false) {
+        return;
+    }
     if let Some((i, n)) = row(&e) {
         if read(|a| a.panes[i].busy || n >= a.panes[i].rows.len()) {
             return;
@@ -406,7 +487,11 @@ pub fn click(e: web_sys::MouseEvent) {
             twice
         });
         select(i, n, e.ctrl_key(), e.shift_key());
-        if double || read(|a| a.loc().mode == 2 && a.pane().current().is_some_and(|x| x.dir)) {
+        if double
+            || (!e.ctrl_key()
+                && !e.shift_key()
+                && read(|a| a.loc().mode == 2 && a.pane().current().is_some_and(|x| x.dir)))
+        {
             action("open")
         }
         return;
@@ -432,6 +517,9 @@ pub fn context(e: web_sys::MouseEvent) {
     }
     e.prevent_default();
     if read(|a| !a.modal.is_empty()) {
+        return;
+    }
+    if columns::pointer(&e, true) {
         return;
     }
     if let Some((i, n)) = row(&e) {
@@ -476,6 +564,11 @@ fn position_menu() {
     let top = y.min(vh - dialog.offset_height() - 8).max(8);
     let _ = dialog.set_attribute("style", &format!("left:{left}px;top:{top}px"));
 }
+pub(super) fn context_at(x: i32, y: i32) {
+    show("context", String::new());
+    edit(|a| a.menu_at = Some((x, y)));
+    later(position_menu);
+}
 pub fn middle(e: web_sys::MouseEvent) {
     if e.button() == 1
         && let Some((i, n)) = row(&e)
@@ -493,6 +586,14 @@ pub fn middle(e: web_sys::MouseEvent) {
     }
 }
 pub fn option_change(e: web_sys::Event) {
+    if let Some(select) = e
+        .target()
+        .and_then(|t| t.dyn_into::<web_sys::HtmlSelectElement>().ok())
+        && let Some(k) = select.get_attribute("data-face")
+    {
+        select_face(&k, select.selected_index());
+        return;
+    }
     let Some(t) = e
         .target()
         .and_then(|e| e.dyn_into::<web_sys::HtmlInputElement>().ok())
@@ -503,10 +604,13 @@ pub fn option_change(e: web_sys::Event) {
         return;
     };
     let n = t.value_as_number() as i32;
+    remember_control();
     change(|a| {
         let p = &mut a.prefs;
         match k.as_str() {
             "font" => p.font = n,
+            "weight" => p.weight = n,
+            "lines" => p.lines = n,
             "row" => p.row = n,
             "left" => p.left = n,
             "right" => p.right = n,
@@ -611,6 +715,16 @@ pub fn keyboard(e: web_sys::KeyboardEvent) {
         return;
     }
     if modal == "quick" {
+        if e.target()
+            .and_then(|x| x.dyn_into::<web_sys::Element>().ok())
+            .is_some_and(|x| {
+                matches!(x.tag_name().as_str(), "AUDIO" | "VIDEO")
+                    || (key == " " && x.tag_name() == "BUTTON")
+            })
+            && key != "Escape"
+        {
+            return;
+        }
         if key == "Escape" {
             e.prevent_default();
             close_modal();
@@ -664,10 +778,15 @@ pub fn keyboard(e: web_sys::KeyboardEvent) {
             }
             return;
         }
-        if key == "Escape" && modal == "plan" {
-            close_modal()
+        if key == "Escape" {
+            e.prevent_default();
+            close_modal();
+            return;
         }
-        if text && key == "Enter" && modal != "settings" && modal != "plan" {
+        if text
+            && key == "Enter"
+            && !matches!(modal.as_str(), "settings" | "plan" | "panels" | "import")
+        {
             e.prevent_default();
             if matches!(modal.as_str(), "palette" | "keys") {
                 if let Ok(Some(b)) = document().query_selector(".cmd:not([hidden])") {
@@ -677,6 +796,11 @@ pub fn keyboard(e: web_sys::KeyboardEvent) {
                 action("apply")
             }
         }
+        return;
+    }
+    if e.alt_key() && e.code() == "KeyD" && modal.is_empty() {
+        e.prevent_default();
+        address::open();
         return;
     }
     if text {
@@ -699,6 +823,29 @@ pub fn keyboard(e: web_sys::KeyboardEvent) {
     {
         return;
     }
+    if key == "ContextMenu"
+        || (key == "F10"
+            && e.shift_key()
+            && read(|a| {
+                COMMANDS
+                    .iter()
+                    .any(|c| c.0 == "more" && key_for(a, c) == "Shift+F10")
+            }))
+    {
+        e.prevent_default();
+        if !e.repeat() {
+            let active = read(|a| a.active);
+            let list = el(&format!("list{active}"));
+            let anchor = list
+                .query_selector(".cursor")
+                .ok()
+                .flatten()
+                .map(|n| n.get_bounding_client_rect())
+                .unwrap_or_else(|| list.get_bounding_client_rect());
+            context_at(anchor.left() as i32 + 16, anchor.top() as i32 + 12);
+        }
+        return;
+    }
     let chord = chord(&e);
     if let Some(c) = read(|a| COMMANDS.iter().find(|x| key_for(a, x) == chord)) {
         e.prevent_default();
@@ -718,7 +865,14 @@ pub fn keyboard(e: web_sys::KeyboardEvent) {
         return;
     }
     if read(|a| a.loc().mode == 2) && matches!(key.as_str(), "ArrowLeft" | "ArrowRight") {
-        action(if key == "ArrowLeft" { "up" } else { "open" });
+        e.prevent_default();
+        if key == "ArrowLeft" {
+            action("up");
+        } else if read(|a| a.pane().current().is_some_and(|x| x.dir)) {
+            action("open");
+        } else if read(|a| a.pane().current().is_some() && !a.prefs.info) {
+            action("info");
+        }
         return;
     }
     let pos = edit(|a| {
@@ -741,7 +895,8 @@ pub fn keyboard(e: web_sys::KeyboardEvent) {
         }
         let n = p.current_index().map_or(-1, |x| x as i32);
         let (h, c) = geometry(p, &a.prefs);
-        let page = (p.height / h).max(1) * c;
+        let viewport = if p.loc().mode == 3 { p.width } else { p.height };
+        let page = (viewport / h).max(1) * c;
         let ix = match key.as_str() {
             "Home" => 0,
             "End" => p.rows.len() as i32 - 1,
@@ -865,7 +1020,7 @@ fn plan() {
     });
     request_plan(kind, items, dests, serial)
 }
-fn request_plan(kind: String, items: Vec<Entry>, dests: Vec<String>, serial: u32) {
+pub(super) fn request_plan(kind: String, items: Vec<Entry>, dests: Vec<String>, serial: u32) {
     change(|a| a.planning = true);
     spawn_local(async move {
         let result = call::<Plan>(Request::Plan(kind, items, dests)).await;
@@ -924,7 +1079,11 @@ fn report(p: Plan) {
                 "{}  →  {}\n{}",
                 s.source.path,
                 s.dest,
-                if s.error.is_empty() { "✓" } else { &s.error }
+                if s.error.is_empty() {
+                    "✓".to_owned()
+                } else {
+                    read(|a| a.diagnostic(&s.error))
+                }
             )
         })
         .collect::<Vec<_>>()
@@ -940,6 +1099,7 @@ fn report(p: Plan) {
             .map(|s| &s.source.path)
             .collect();
         a.shelf.retain(|e| !done.contains(&e.path));
+        smart::save_shelf(a);
         a.plan = Plan::default();
         a.work.clear();
     });
@@ -1006,6 +1166,7 @@ fn apply() {
             save("smart", &a.smart)
         }),
         "tags" => run(Request::Tags(files, v), |_: serde_json::Value| {
+            smart::load_tag_colors();
             refresh();
             if read(|a| a.prefs.split) {
                 load(1 - read(|a| a.active), None, false)
@@ -1026,9 +1187,27 @@ fn apply() {
             },
             Some(format!("{}\\{v}", current.trim_end_matches('\\'))),
         ),
-        "index" => run(Request::Index(v), |n: usize| {
-            show("report", format!("SQLite · {n}"))
-        }),
+        "index" => {
+            let consent = read(|a| a.index_consent);
+            run(
+                Request::IndexConfig {
+                    path: v,
+                    content: consent,
+                },
+                |info: IndexedRoot| {
+                    smart::load_index_status();
+                    show(
+                        "report",
+                        format!(
+                            "SQLite FTS5 · {} ({} files, content: {})",
+                            info.path,
+                            info.files,
+                            if info.content { "ON" } else { "OFF" }
+                        ),
+                    )
+                },
+            )
+        }
         "compare" => run(Request::Compare(current, v), |s| show("report", s)),
         "saveworkspace" => persist_workspace(&v),
         "loadworkspace" => {
@@ -1056,16 +1235,10 @@ fn apply() {
                 },
             )
         }
-        "import" => match serde_json::from_str::<(u8, Prefs)>(&v) {
-            Ok((1, p)) if p.valid() => {
-                show("confirmimport", serde_json::to_string_pretty(&p).unwrap())
-            }
-            _ => error("Некоректний JSON • Invalid profile".into()),
-        },
         _ => (),
     }
 }
-fn apply_prefs(mut p: Prefs) {
+pub(super) fn apply_prefs(mut p: Prefs) {
     change(|a| {
         p.private = a.prefs.private;
         a.previous = a.prefs.clone();
@@ -1085,6 +1258,11 @@ pub fn action(id: &str) {
     let (cmd, arg) = id.split_once(':').unwrap_or((id, ""));
     let n = arg.parse::<usize>().unwrap_or_default();
     let modal = read(|a| a.modal.clone());
+    if matches!(modal.as_str(), "settings" | "panels" | "welcome")
+        || matches!(cmd, "profile-include" | "profile-all")
+    {
+        remember_control();
+    }
     if matches!(
         modal.as_str(),
         "palette" | "more" | "tabmenu" | "sort" | "context"
@@ -1124,6 +1302,13 @@ pub fn action(id: &str) {
     {
         return;
     }
+    if desktop::handle(cmd, arg)
+        || appearance::handle(cmd, arg)
+        || smart::handle_action(cmd, arg)
+        || hub::handle_action(cmd, arg)
+    {
+        return;
+    }
     match cmd {
         "switchpane" => {
             if read(|a| a.prefs.split) {
@@ -1134,7 +1319,16 @@ pub fn action(id: &str) {
             }
         }
         "content" => show("content", String::new()),
-        "delete" => prepare("delete", chosen(), None),
+        "delete" => {
+            if read(|a| a.win_recycle) {
+                let items = chosen();
+                if !items.is_empty() {
+                    run(Request::ShellRecycle(items), |_: usize| refresh());
+                }
+            } else {
+                prepare("delete", chosen(), None)
+            }
+        }
         "queue-tool" | "files-tool" | "ai-tool" | "developer" | "storage" => el(cmd).click(),
         "compareplan" => tools::compare(),
         "pausetransfer" => tools::queue(if read(|a| a.paused) { "play" } else { "pause" }),
@@ -1181,6 +1375,8 @@ pub fn action(id: &str) {
                     + r#"
 content:"двійкового пошуку" ext:docx,pdf
 вміст:"договір" modified:>=2026-01-01 size:<=5MB
+camera:sony iso:400..1600 f:<=2.8 focal:50mm
+taken:2026-08-01..2026-08-31 gps:yes orientation:landscape
 pdf за останні 7 днів понад 5 МБ
 фото за жовтень 2026
 "звіт за курс" ext:docx,pdf -tag:Архів
@@ -1205,6 +1401,7 @@ size:<2,5MB
             save("folders", &a.folders)
         }),
         "go" => go(arg),
+        "up" if read(|a| a.loc().mode == 2) => columns::up(i),
         "up" => {
             let (path, mode) = read(|a| (a.loc().path.clone(), a.loc().mode));
             let root = parent(&path);
@@ -1309,7 +1506,13 @@ size:<2,5MB
         }
         "mode" => {
             change(|a| {
+                if a.loc().mode != n as u8 {
+                    a.pane_mut().loc_mut().scroll = 0;
+                }
                 a.pane_mut().loc_mut().mode = n as u8;
+                if n != 2 {
+                    a.pane_mut().columns.clear();
+                }
                 a.prefs.mode = n as u8
             });
             persist();
@@ -1422,6 +1625,7 @@ size:<2,5MB
                         l.selected.insert(e.path);
                         load(i, Some(l), false)
                     }
+                    _ if e.dir && read(|a| a.loc().mode == 2) => columns::enter(i, &e.path, None),
                     _ if e.dir => go(&e.path),
                     _ => fire(Request::Open(e.path)),
                 }
@@ -1455,11 +1659,43 @@ size:<2,5MB
             });
             fetch_preview()
         }
-        "fit" | "less" | "larger" => change(|a| {
+        "gallery-prev" | "gallery-next" => {
+            let idx = read(|a| {
+                let p = a.pane();
+                if p.loc().mode != 3 || p.rows.is_empty() {
+                    return None;
+                }
+                Some(p.current_index().map_or(0, |n| {
+                    if cmd == "gallery-prev" {
+                        n.saturating_sub(1)
+                    } else {
+                        (n + 1).min(p.rows.len() - 1)
+                    }
+                }))
+            });
+            if let Some(n) = idx {
+                select(i, n, false, false);
+                reveal_cursor();
+            }
+        }
+        "fit" | "actual" | "less" | "larger" => change(|a| {
             a.scale = match cmd {
                 "fit" => 0,
-                "less" => a.scale.max(50).saturating_sub(25).max(25),
-                _ => (a.scale.max(75) + 25).min(400),
+                "actual" => 100,
+                "less" => {
+                    if a.scale == 0 {
+                        75
+                    } else {
+                        a.scale.saturating_sub(25).max(25)
+                    }
+                }
+                _ => {
+                    if a.scale == 0 {
+                        125
+                    } else {
+                        (a.scale + 25).min(400)
+                    }
+                }
             }
         }),
         "prevfile" | "nextfile" => {
@@ -1508,11 +1744,18 @@ size:<2,5MB
         "paste" => run(Request::Paste, |(items, cut): (Vec<Entry>, bool)| {
             prepare(if cut { "move" } else { "copy" }, items, None)
         }),
-        "collect" => change(|a| add_to_shelf(&mut a.shelf, a.panes[a.active].chosen())),
+        "collect" => change(|a| {
+            add_to_shelf(&mut a.shelf, a.panes[a.active].chosen());
+            smart::save_shelf(a);
+        }),
         "remove" => change(|a| {
             a.shelf.remove(n);
+            smart::save_shelf(a);
         }),
-        "shelfclear" => change(|a| a.shelf.clear()),
+        "shelfclear" => change(|a| {
+            a.shelf.clear();
+            smart::save_shelf(a);
+        }),
         "shelfcopy" | "shelfmove" => prepare(&cmd[5..], read(|a| a.shelf.clone()), None),
         "duplicate" => prepare("copy", chosen(), None),
         "othercopy" | "othermove" => prepare(
@@ -1615,13 +1858,33 @@ size:<2,5MB
                 a.excluded.clear()
             })
         }),
-        "journal" => run(Request::Journal, |s| show("report", s)),
+        "journal" => run(Request::Journal, |s: String| {
+            let text = read(|a| {
+                s.split("\n\n")
+                    .map(|entry| {
+                        if let Some((header, paths)) = entry.split_once('\n')
+                            && let Some((action, status)) = header.split_once(" · ")
+                        {
+                            return format!("{action} · {}\n{paths}", a.diagnostic(status));
+                        }
+                        entry.to_owned()
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n\n")
+            });
+            show("report", text)
+        }),
         "stop" => fire(Request::Stop),
         "duplicates" => run(Request::Duplicates(chosen()), |s| show("report", s)),
-        "path" | "index" => show(cmd, read(|a| a.loc().path.clone())),
+        "path" => address::open(),
+        "index" => {
+            smart::load_index_status();
+            edit(|a| a.index_consent = false);
+            show(cmd, read(|a| a.loc().path.clone()))
+        }
         "compare" => show(cmd, read(|a| a.panes[1 - i].loc().path.clone())),
         "mkdir" | "file" | "save" | "saveworkspace" | "loadworkspace" | "saveprofile"
-        | "loadprofile" | "import" | "keys" | "palette" | "more" | "shelf" | "sort" => {
+        | "loadprofile" | "keys" | "palette" | "more" | "shelf" | "sort" => {
             show(cmd, String::new())
         }
         "rename" => {
@@ -1639,8 +1902,56 @@ size:<2,5MB
         "zip" | "shelfzip" => show(cmd, "Archive.zip".into()),
         "extract" => show(cmd, "Archive".into()),
         "settings" => {
+            smart::load_index_status();
+            smart::load_cache_stats();
+            smart::load_integration();
+            smart::load_mtp();
             edit(|a| a.previous = a.prefs.clone());
             show(cmd, String::new())
+        }
+        "settings-back" => show("settings", String::new()),
+        "panels" => {
+            edit(|a| {
+                if a.modal != "settings" {
+                    a.previous = a.prefs.clone();
+                }
+                a.panel_group = 0;
+                a.panel_drag = None;
+            });
+            show(cmd, String::new());
+            later(|| focus("panel-tab-0"));
+        }
+        "panel-tab" | "panel-up" | "panel-down" | "panel-show" | "panel-labels"
+        | "panel-search" | "panel-reset" => edit_panel(cmd, n),
+        "foldercolor" => {
+            if let Some(path) = read(|a| color_target(a).map(str::to_owned)) {
+                show(cmd, path)
+            } else {
+                error(read(|a| {
+                    a.tr("Виберіть одну папку.|Select a single folder.")
+                        .to_owned()
+                }))
+            }
+        }
+        "tint" => tint(n),
+        "font-reset" => {
+            change(|a| {
+                let p = &mut a.prefs;
+                p.face = 0;
+                p.mono = 0;
+                p.weight = 600;
+                p.lines = 1;
+                p.row = 40;
+                p.font = 14;
+            });
+            persist();
+        }
+        "icons" => {
+            let Some(set) = IconSet::ALL.into_iter().find(|set| set.id() == arg) else {
+                return;
+            };
+            change(|a| a.prefs.icon_set = set);
+            persist();
         }
         "opt" | "theme" | "accent" => {
             change(|a| {
@@ -1683,13 +1994,16 @@ size:<2,5MB
         }
         "restore" => apply_prefs(read(|a| a.previous.clone())),
         "reset" => apply_prefs(Prefs::default()),
-        "export" => {
-            let mut p = read(|a| a.prefs.clone());
-            p.private = false;
-            show("export", serde_json::to_string_pretty(&(1, p)).unwrap())
+        "export" => show("export", read(|a| portable(&a.prefs))),
+        "import" => {
+            edit(|a| a.comparison = None);
+            show("import", String::new());
+            later(|| focus("profile-file"));
         }
-        "confirmimport" => {
-            let p = read(|a| serde_json::from_str(&a.form).unwrap());
+        "review-profile" | "profile-next" | "profile-back" | "profile-all" | "profile-include"
+        | "confirmimport" => profile_step(cmd, n),
+        "undo-import" if modal == "imported" => {
+            let p = read(|a| a.previous.clone());
             close_modal();
             apply_prefs(p)
         }
@@ -1705,6 +2019,7 @@ size:<2,5MB
             save("@recent", &a.recent)
         }),
         "clearindex" => run(Request::ClearIndex, |n: usize| {
+            smart::load_index_status();
             show("report", format!("− {n}"))
         }),
         _ => (),
@@ -1760,14 +2075,21 @@ pub fn start_drag(e: web_sys::MouseEvent) {
     }
     edit(|a| {
         a.dragged = false;
-        a.drag = if a.modal.is_empty() { row(&e) } else { None }
+        a.drag = if a.modal.is_empty() && !e.alt_key() && !a.outgoing {
+            row(&e).and_then(|(i, n)| (!a.panes[i].busy).then_some((i, n, a.panes[i].id)))
+        } else {
+            None
+        }
     })
 }
 pub fn end_drag(e: web_sys::MouseEvent) {
     finish_resize();
-    let Some((from, idx)) = edit(|a| a.drag.take()) else {
+    let Some((from, idx, revision)) = edit(|a| a.drag.take()) else {
         return;
     };
+    if read(|a| a.panes[from].id != revision || a.panes[from].busy) {
+        return;
+    }
     let Some(source) = read(|a| a.panes[from].rows.get(idx).cloned()) else {
         return;
     };
@@ -1789,6 +2111,7 @@ pub fn end_drag(e: web_sys::MouseEvent) {
         change(|a| {
             a.dragged = true;
             add_to_shelf(&mut a.shelf, items);
+            smart::save_shelf(a);
         });
         return;
     }
@@ -1832,6 +2155,21 @@ pub fn end_drag(e: web_sys::MouseEvent) {
     }
 }
 pub fn wheel(e: web_sys::WheelEvent) {
+    if !e.ctrl_key()
+        && !e.shift_key()
+        && e.delta_x() == 0.
+        && e.delta_y() != 0.
+        && let Some(list) = target(&e, ".mode3 .list")
+    {
+        let unit = match e.delta_mode() {
+            1 => 32.,
+            2 => list.client_width() as f64,
+            _ => 1.,
+        };
+        list.set_scroll_left(list.scroll_left() + (e.delta_y() * unit).round() as i32);
+        e.prevent_default();
+        return;
+    }
     if !e.ctrl_key() || read(|a| a.loc().mode != 1) {
         return;
     }

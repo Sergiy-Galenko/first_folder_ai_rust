@@ -1,0 +1,76 @@
+/* Four columns, three rows. The 344px sampling square fits inside the gutters
+   of each 1448x1086 transparent sheet. Positions account for optical centering. */
+.pack-glass {
+  background-image: url("icons/glass.png");
+  opacity: .74;
+  --col1: 2.1%; --col2: 34%; --col3: 66.4%; --col4: 98.6%;
+  --row1: 2.9%; --row2: 50.1%; --row3: 97.4%;
+}
+.pack-graphite {
+  background-image: url("icons/graphite.png");
+  --col1: 1.2%; --col2: 33.7%; --col3: 66.4%; --col4: 99.2%;
+  --row1: 2%; --row2: 50.7%; --row3: 99.3%;
+  filter: drop-shadow(0 0 1px #ffffffbd);
+}
+.pack-spectrum {
+  background-image: url("icons/spectrum.png");
+  --col1: 2.1%; --col2: 34.2%; --col3: 65.6%; --col4: 97.9%;
+  --row1: 3.1%; --row2: 49.9%; --row3: 96.8%;
+}
+.viter-sprite:is(.pack-glass,.pack-graphite,.pack-spectrum) { background-size: 420.93% auto; }
+:is(.glyph-folder,.glyph-sheet,.glyph-code) { background-position-x: var(--col1); }
+:is(.glyph-generic,.glyph-photo,.glyph-archive) { background-position-x: var(--col2); }
+:is(.glyph-text,.glyph-audio,.glyph-slides) { background-position-x: var(--col3); }
+:is(.glyph-pdf,.glyph-video,.glyph-application) { background-position-x: var(--col4); }
+:is(.glyph-folder,.glyph-generic,.glyph-text,.glyph-pdf) { background-position-y: var(--row1); }
+:is(.glyph-sheet,.glyph-photo,.glyph-audio,.glyph-video) { background-position-y: var(--row2); }
+:is(.glyph-code,.glyph-archive,.glyph-slides,.glyph-application) { background-position-y: var(--row3); }
+
+/* Preserve the original SVG command silhouettes at small sizes and let the OS
+   take over contrast in forced color modes. */
+@media (forced-colors: none) {
+  main[data-icons="graphite"] .command-icon { background: #0d0e11; }
+  main[data-icons="graphite"]:is(.theme2,.theme3) .command-icon {
+    background: linear-gradient(#f2f3f6, #a5a9b1);
+  }
+  main[data-icons="glass"] .command-icon {
+    background: linear-gradient(140deg,#187fc3e6 15%,#254aa9da 78%);
+  }
+  main[data-icons="glass"]:is(.theme2,.theme3) .command-icon {
+    background: linear-gradient(140deg,#e3fbffef 15%,#6ab9ffde 78%);
+  }
+  main[data-icons="spectrum"] {
+    --violet: #793ad0; --blue: #0061c8; --pink: #ca2075;
+    --green: #007561; --orange: #ba5224;
+  }
+  main[data-icons="spectrum"]:is(.theme2,.theme3) {
+    --violet: #bb93ff; --blue: #6cbfff; --pink: #ff85c6;
+    --green: #45d5b5; --orange: #ffac61;
+  }
+  @media (prefers-color-scheme: dark) {
+    main[data-icons="graphite"].theme0 .command-icon { background: linear-gradient(#f2f3f6,#a5a9b1); }
+    main[data-icons="glass"].theme0 .command-icon { background: linear-gradient(140deg,#e3fbffef 15%,#6ab9ffde 78%); }
+    main[data-icons="spectrum"].theme0 {
+      --violet: #bb93ff; --blue: #6cbfff; --pink: #ff85c6;
+      --green: #45d5b5; --orange: #ffac61;
+    }
+  }
+  main[data-icons="spectrum"] .command-icon {
+    background: linear-gradient(140deg,var(--from,var(--violet)),var(--to,var(--blue)));
+  }
+  main[data-icons="spectrum"] :is(.drive,.search,[data-act="refresh"],[data-act="mode:0"],#storage) {
+    --from: var(--green); --to: var(--blue);
+  }
+  main[data-icons="spectrum"] :is([data-act="bin"],[data-act="mode:3"],[data-act="go:@tags"],#ai-tool) {
+    --from: var(--pink); --to: var(--violet);
+  }
+  main[data-icons="spectrum"] :is([data-act="mkdir"],[data-act="mode:1"],[data-act="go:@pins"],#files-tool) {
+    --from: var(--orange); --to: var(--pink);
+  }
+  main:is([data-icons="spectrum"],[data-icons="glass"],[data-icons="graphite"]) button.primary .command-icon {
+    background: currentColor;
+  }
+}
+@media (forced-colors: active), (prefers-reduced-transparency: reduce) {
+  .pack-glass { opacity: 1; }
+}

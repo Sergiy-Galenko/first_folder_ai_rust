@@ -17,6 +17,7 @@ pub fn database(root: &Path) -> Result<Connection> {
     db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
  CREATE TABLE IF NOT EXISTS prefs(k TEXT PRIMARY KEY,v TEXT);
  CREATE TABLE IF NOT EXISTS tags(path TEXT PRIMARY KEY,object TEXT,labels TEXT);
+ CREATE TABLE IF NOT EXISTS tag_colors(key TEXT PRIMARY KEY,label TEXT NOT NULL,color TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS journal(id INTEGER PRIMARY KEY,action TEXT,source TEXT,dest TEXT,state TEXT);
  PRAGMA user_version=1;")?;
     db.execute_batch("CREATE TABLE IF NOT EXISTS transfers(id INTEGER PRIMARY KEY AUTOINCREMENT, step TEXT NOT NULL, object TEXT NOT NULL, temp TEXT NOT NULL, temp_id TEXT DEFAULT '', error TEXT DEFAULT '',owner INTEGER DEFAULT 0);
@@ -52,7 +53,188 @@ pub fn database(root: &Path) -> Result<Connection> {
         [string(&root.join("index.db"))?],
     )?;
     db.execute_batch("CREATE TABLE IF NOT EXISTS catalog.files(path TEXT PRIMARY KEY,data TEXT); CREATE VIRTUAL TABLE IF NOT EXISTS catalog.names USING fts5(name, tokenize=\x27trigram\x27); CREATE TRIGGER IF NOT EXISTS catalog.forget AFTER DELETE ON files BEGIN DELETE FROM names WHERE rowid=old.rowid;END;")?;
+    crate::indexer::ensure_schema(&db)?;
+    crate::cache::ensure_schema(&db)?;
+    crate::semantic::ensure_schema(&db)?;
     Ok(db)
+}
+
+pub fn valid_tag_color(c: &str) -> bool {
+    c.is_empty()
+        || (c.len() == 7 && c.starts_with('#') && c[1..].bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+pub fn tag_list(db: &Connection) -> Result<Vec<TagInfo>> {
+    let mut counts: HashMap<String, (String, usize)> = HashMap::new();
+    {
+        let mut stmt = db.prepare("SELECT labels FROM tags")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let labels: String = row.get(0)?;
+            let mut seen = std::collections::HashSet::new();
+            for raw in labels.split(',') {
+                let t = raw.trim();
+                if t.is_empty() {
+                    continue;
+                }
+                let k = crate::search::fold(t);
+                if seen.insert(k.clone()) {
+                    let entry = counts.entry(k).or_insert_with(|| (t.to_owned(), 0));
+                    entry.1 += 1;
+                }
+            }
+        }
+    }
+    let mut colors: HashMap<String, (String, String)> = HashMap::new();
+    {
+        let mut stmt = db.prepare("SELECT key, label, color FROM tag_colors")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            colors.insert(row.get(0)?, (row.get(1)?, row.get(2)?));
+        }
+    }
+    let mut keys: std::collections::BTreeSet<String> = counts.keys().cloned().collect();
+    keys.extend(colors.keys().cloned());
+    let mut list: Vec<TagInfo> = keys
+        .into_iter()
+        .map(|k| {
+            let (label, count) = counts
+                .get(&k)
+                .cloned()
+                .unwrap_or_else(|| (colors[&k].0.clone(), 0));
+            let color = colors.get(&k).map(|x| x.1.clone()).unwrap_or_default();
+            TagInfo {
+                name: label,
+                color,
+                count,
+            }
+        })
+        .collect();
+    list.sort_by(|a, b| {
+        b.count
+            .cmp(&a.count)
+            .then_with(|| natord::compare(&a.name, &b.name))
+    });
+    Ok(list)
+}
+
+pub fn set_tag_color(db: &Connection, name: &str, color: &str) -> Result<()> {
+    let label = name.trim();
+    ensure!(!label.is_empty() && label.len() <= 128, "Tag name");
+    let color = color.trim();
+    ensure!(valid_tag_color(color), "Color");
+    let key = crate::search::fold(label);
+    if color.is_empty() {
+        db.execute("DELETE FROM tag_colors WHERE key=?", [key])?;
+    } else {
+        db.execute(
+            "INSERT OR REPLACE INTO tag_colors(key, label, color) VALUES(?,?,?)",
+            params![key, label, color.to_lowercase()],
+        )?;
+    }
+    Ok(())
+}
+
+pub fn merge_tags(
+    db: &mut Connection,
+    sources: &[String],
+    target: &str,
+    color: Option<&str>,
+) -> Result<usize> {
+    let target_label = target.trim();
+    ensure!(
+        !target_label.is_empty() && target_label.len() <= 128 && !target_label.contains(','),
+        "Target tag"
+    );
+    let src_keys: std::collections::HashSet<String> = sources
+        .iter()
+        .map(|s| crate::search::fold(s.trim()))
+        .filter(|s| !s.is_empty())
+        .collect();
+    ensure!(!src_keys.is_empty(), "Select tags to merge");
+    let target_key = crate::search::fold(target_label);
+    if let Some(c) = color {
+        ensure!(valid_tag_color(c.trim()), "Color");
+    }
+
+    let tx = db.transaction()?;
+    let rows: Vec<(String, String, String)> = {
+        let mut stmt = tx.prepare("SELECT path, object, labels FROM tags")?;
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+
+    let mut updated = 0usize;
+    for (p, obj, labels) in rows {
+        let mut out: Vec<String> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut changed = false;
+        for raw in labels.split(',') {
+            let t = raw.trim();
+            if t.is_empty() {
+                continue;
+            }
+            let k = crate::search::fold(t);
+            let mapped = if src_keys.contains(&k) {
+                changed = true;
+                target_label
+            } else {
+                t
+            };
+            let mk = crate::search::fold(mapped);
+            if seen.insert(mk) {
+                out.push(mapped.to_owned());
+            } else {
+                changed = true;
+            }
+        }
+        if changed {
+            tx.execute(
+                "UPDATE tags SET labels=? WHERE path=? AND object=?",
+                params![out.join(", "), p, obj],
+            )?;
+            updated += 1;
+        }
+    }
+
+    let mut inherited_color: Option<String> = tx
+        .query_row(
+            "SELECT color FROM tag_colors WHERE key=?",
+            [&target_key],
+            |r| r.get(0),
+        )
+        .optional()?;
+    for sk in &src_keys {
+        if *sk != target_key {
+            if inherited_color.is_none() {
+                inherited_color = tx
+                    .query_row("SELECT color FROM tag_colors WHERE key=?", [sk], |r| {
+                        r.get(0)
+                    })
+                    .optional()?;
+            }
+            tx.execute("DELETE FROM tag_colors WHERE key=?", [sk])?;
+        }
+    }
+    let final_color = color
+        .map(str::trim)
+        .map(str::to_owned)
+        .or(inherited_color)
+        .unwrap_or_default();
+    if final_color.is_empty() {
+        tx.execute("DELETE FROM tag_colors WHERE key=?", [&target_key])?;
+    } else {
+        tx.execute(
+            "INSERT OR REPLACE INTO tag_colors(key, label, color) VALUES(?,?,?)",
+            params![target_key, target_label, final_color.to_lowercase()],
+        )?;
+    }
+    tx.execute(
+        "INSERT INTO journal(action,source,dest,state) VALUES('tags-merge',?,?,'OK')",
+        params![sources.join(", "), target_label],
+    )?;
+    tx.commit()?;
+    Ok(updated)
 }
 pub fn tag(db: &Connection, e: &Entry, labels: &str) -> Result<()> {
     let p = path(&e.path)?;
@@ -79,12 +261,12 @@ fn walk(root: &Path) -> walkdir::IntoIter {
 }
 // The next Unicode scalar after '\' is ']'. This half-open binary range uses
 // the path primary key and does not interpret SQL wildcards in directory names.
-fn bounds(s: &str) -> [String; 2] {
+pub(crate) fn bounds(s: &str) -> [String; 2] {
     let root = s.trim_end_matches('\\');
     [format!("{root}\\"), format!("{root}]")]
 }
 
-fn in_trash(s: &str) -> bool {
+pub(crate) fn in_trash(s: &str) -> bool {
     s.split('\\')
         .any(|part| part.eq_ignore_ascii_case(".Viter Trash"))
 }
@@ -92,6 +274,7 @@ fn in_trash(s: &str) -> bool {
 pub fn index(db: &mut Connection, s: &str) -> Result<usize> {
     let root = path(s)?;
     ensure!(root.is_dir() && !in_trash(s), "Folder");
+    let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
     let tx = db.transaction()?;
     tx.execute(
         "DELETE FROM catalog.files WHERE path>=? AND path<?",
@@ -99,6 +282,8 @@ pub fn index(db: &mut Connection, s: &str) -> Result<usize> {
     )?;
     let mut insert = tx.prepare("INSERT INTO catalog.files(path,data) VALUES(?,?)")?;
     let mut name = tx.prepare("INSERT INTO catalog.names(rowid,name) VALUES(?,?)")?;
+    let mut meta =
+        tx.prepare("INSERT OR REPLACE INTO catalog.file_meta(path,version,root) VALUES(?,?,?)")?;
     let mut n = 0;
     let mut it = walk(root);
     while let Some(x) = it.next() {
@@ -131,10 +316,17 @@ pub fn index(db: &mut Connection, s: &str) -> Result<usize> {
             tx.last_insert_rowid(),
             crate::search::fold(&e.name)
         ])?;
+        meta.execute(params![e.path, e.version, s])?;
         n += 1;
     }
+    drop(meta);
     drop(name);
     drop(insert);
+    tx.execute(
+        "INSERT INTO catalog.roots(path, include_content, updated_at) VALUES(?, 0, ?)
+         ON CONFLICT(path) DO UPDATE SET updated_at=excluded.updated_at",
+        params![s, now],
+    )?;
     tx.commit()?;
     Ok(n)
 }
@@ -152,6 +344,24 @@ pub fn list_shared(
     job.finish(latest)
 }
 
+/// A visible ancestor shares the current pane's cancellation token, but must
+/// never replace its active watcher or consume a page from its main listing.
+pub fn column(
+    db: &Mutex<Option<Connection>>,
+    q: Query,
+    latest: &AtomicU32,
+) -> Result<Vec<(String, bool)>> {
+    ensure!(
+        q.scope == 0 && q.text.is_empty() && !q.path.starts_with('@'),
+        "Folder"
+    );
+    Ok(list_shared(db, q, latest)?
+        .items
+        .into_iter()
+        .map(|e| (e.name, e.dir))
+        .collect())
+}
+
 #[cfg(test)]
 pub fn list(db: &Connection, q: Query, latest: &AtomicU32) -> Result<Listing> {
     ListingJob::read(db, q, latest)?.finish(latest)
@@ -161,6 +371,9 @@ struct ListingJob {
     q: Query,
     search: Search,
     tags: HashMap<String, (String, String)>,
+    indexed_exif: HashMap<String, (String, ExifInfo)>,
+    indexed_contents: HashMap<String, String>,
+    indexed_content_hits: std::collections::HashSet<String>,
     root: Option<PathBuf>,
     paths: Vec<String>,
     items: Vec<Ranked>,
@@ -170,7 +383,7 @@ struct ListingJob {
 struct Ranked {
     entry: Entry,
     name: String,
-    rank: u8,
+    rank: u16,
 }
 
 impl ListingJob {
@@ -196,11 +409,32 @@ impl ListingJob {
             ensure!(latest.load(Ordering::Relaxed) == q.id, "Cancelled");
             tags.insert(row.get(0)?, (row.get(1)?, row.get(2)?));
         }
+        let mut indexed_exif = HashMap::new();
+        if search.needs_exif() {
+            let mut stmt = db.prepare(if root.is_some() {
+                "SELECT path, version, data FROM catalog.exif WHERE path>=? AND path<?"
+            } else {
+                "SELECT path, version, data FROM catalog.exif"
+            })?;
+            let mut rows = stmt.query(rusqlite::params_from_iter(range.iter().flatten()))?;
+            while let Some(row) = rows.next()? {
+                ensure!(latest.load(Ordering::Relaxed) == q.id, "Cancelled");
+                let p: String = row.get(0)?;
+                let ver: String = row.get(1)?;
+                let raw: String = row.get(2)?;
+                if let Ok(info) = serde_json::from_str::<ExifInfo>(&raw) {
+                    indexed_exif.insert(p, (ver, info));
+                }
+            }
+        }
         let mut job = Self {
             q,
             search,
             root,
             tags,
+            indexed_exif,
+            indexed_contents: HashMap::new(),
+            indexed_content_hits: std::collections::HashSet::new(),
             paths: vec![],
             items: vec![],
             omitted: 0,
@@ -208,8 +442,6 @@ impl ListingJob {
         if job.root.is_none() {
             if job.q.scope == 2 {
                 let term = job.search.trigram();
-                // For content filters the index is a path source only. Read live
-                // metadata and document text after releasing the SQLite mutex.
                 let content = job.search.needs_text();
                 let column = if content { "path" } else { "data" };
                 let filter = if term.is_some() {
@@ -217,10 +449,29 @@ impl ListingJob {
                 } else {
                     "?1 IS NULL"
                 };
+                if content {
+                    let mut cstmt = db.prepare("SELECT path, version FROM catalog.contents")?;
+                    let mut crows = cstmt.query([])?;
+                    while let Some(row) = crows.next()? {
+                        ensure!(latest.load(Ordering::Relaxed) == job.q.id, "Cancelled");
+                        job.indexed_contents.insert(row.get(0)?, row.get(1)?);
+                    }
+                    if let Some(cterm) = job.search.content_trigram() {
+                        let mut hstmt = db.prepare(
+                            "SELECT path FROM catalog.contents WHERE rowid IN (SELECT rowid FROM catalog.contents_fts WHERE contents_fts MATCH ?1)",
+                        )?;
+                        let mut hrows = hstmt.query([cterm])?;
+                        while let Some(row) = hrows.next()? {
+                            ensure!(latest.load(Ordering::Relaxed) == job.q.id, "Cancelled");
+                            job.indexed_content_hits.insert(row.get(0)?);
+                        }
+                    }
+                }
                 let mut stmt = db.prepare(&format!(
                     "SELECT {column} FROM catalog.files WHERE {filter}"
                 ))?;
-                let mut rows = stmt.query([term])?;
+                let mut rows = stmt.query([term.as_deref()])?;
+                let mut matched_any = false;
                 while let Some(row) = rows.next()? {
                     ensure!(latest.load(Ordering::Relaxed) == job.q.id, "Cancelled");
                     let value = row.get_ref(0)?.as_str()?;
@@ -229,9 +480,21 @@ impl ListingJob {
                             && let Some(ext) = Path::new(value).extension().and_then(|s| s.to_str())
                             && Search::supports_text(&ext.to_lowercase())
                         {
+                            matched_any = true;
                             job.paths.push(value.to_owned());
                         }
                     } else {
+                        matched_any = true;
+                        job.add(serde_json::from_str(value)?, latest);
+                    }
+                }
+                // Fuzzy fallback when strict trigram FTS returns zero rows for a typo query.
+                if !content && term.is_some() && !matched_any && job.search.has_fuzzy_name() {
+                    let mut stmt = db.prepare("SELECT data FROM catalog.files")?;
+                    let mut rows = stmt.query([])?;
+                    while let Some(row) = rows.next()? {
+                        ensure!(latest.load(Ordering::Relaxed) == job.q.id, "Cancelled");
+                        let value = row.get_ref(0)?.as_str()?;
                         job.add(serde_json::from_str(value)?, latest);
                     }
                 }
@@ -273,18 +536,47 @@ impl ListingJob {
             return;
         }
         if let Some(name) = self.search.matching_name(&e) {
-            if self.search.needs_text() {
-                let check = || {
-                    ensure!(latest.load(Ordering::Relaxed) == self.q.id, "Cancelled");
-                    Ok(())
+            if self.search.needs_exif() {
+                let matched = if let Some((ver, info)) = self.indexed_exif.get(&e.path)
+                    && *ver == e.version
+                {
+                    self.search.matches_exif(Some(info))
+                } else {
+                    self.search.load_and_match_exif(&e)
                 };
-                match self.search.matches_content(&e, &check) {
-                    Ok(true) => (),
-                    Ok(false) => return,
-                    Err(_) => {
-                        // Unsupported encoding, locked, oversized, damaged, etc.
-                        self.omitted += 1;
-                        return;
+                if !matched {
+                    return;
+                }
+            }
+            if self.search.needs_text() {
+                if self.q.scope == 2
+                    && self.indexed_contents.get(&e.path) == Some(&e.version)
+                    && self.search.content_trigram().is_some()
+                    && !self.indexed_content_hits.contains(&e.path)
+                {
+                    // Fresh indexed document does not contain the required trigram.
+                    return;
+                }
+                if self.q.scope == 2
+                    && self.indexed_contents.get(&e.path) == Some(&e.version)
+                    && self.search.content.len() == 1
+                    && !self.search.content[0].0
+                    && self.indexed_content_hits.contains(&e.path)
+                {
+                    // Fresh indexed document matched the sole positive phrase via FTS5.
+                } else {
+                    let check = || {
+                        ensure!(latest.load(Ordering::Relaxed) == self.q.id, "Cancelled");
+                        Ok(())
+                    };
+                    match self.search.matches_content(&e, &check) {
+                        Ok(true) => (),
+                        Ok(false) => return,
+                        Err(_) => {
+                            // Unsupported encoding, locked, oversized, damaged, etc.
+                            self.omitted += 1;
+                            return;
+                        }
                     }
                 }
             }
@@ -375,26 +667,7 @@ impl ListingJob {
                 })
         });
         check()?;
-        let mut siblings = vec![];
-        if q.columns
-            && !q.path.starts_with('@')
-            && let Some(parent) = Path::new(&q.path).parent()
-            && let Ok(iter) = std::fs::read_dir(parent)
-        {
-            for child in iter.flatten().take(2000) {
-                check()?;
-                if let Ok(metadata) = child.metadata()
-                    && metadata.is_dir()
-                    && let Ok(folder) = from_metadata(&child.path(), metadata)
-                    && self.visible(&folder)
-                {
-                    siblings.push(folder.path)
-                }
-            }
-            siblings.sort_by(|a, b| natord::compare(a, b));
-        }
         Ok(Listing {
-            siblings,
             total: self.items.len(),
             items: self.items.into_iter().map(|r| r.entry).collect(),
             omitted: self.omitted,
@@ -409,6 +682,38 @@ mod tests {
     use super::*;
     use std::fs;
     use std::io::Write;
+
+    #[test]
+    fn column_includes_files_respects_order_and_cancels_stale_reads() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let db = Mutex::new(Some(database(&root.path().join("db"))?));
+        let dir = root.path().join("Files");
+        fs::create_dir_all(dir.join("Level 10"))?;
+        fs::create_dir(dir.join("Level 2"))?;
+        fs::write(dir.join("a.txt"), "a")?;
+        let mut q = Query {
+            path: string(&dir)?,
+            folders: true,
+            id: 5,
+            ..Default::default()
+        };
+        let latest = AtomicU32::new(q.id);
+        let names = column(&db, q.clone(), &latest)?;
+        assert_eq!(
+            names,
+            [
+                ("Level 2".into(), true),
+                ("Level 10".into(), true),
+                ("a.txt".into(), false)
+            ]
+        );
+        q.scope = 1;
+        assert!(column(&db, q.clone(), &latest).is_err());
+        q.scope = 0;
+        latest.fetch_add(1, Ordering::Relaxed);
+        assert!(column(&db, q, &latest).is_err());
+        Ok(())
+    }
 
     fn sample_pdf() -> String {
         let mut pdf = String::from("%PDF-1.4\n");
@@ -572,6 +877,80 @@ mod tests {
             &latest,
         )?;
         assert_eq!((result.total, result.omitted), (1, 1));
+        Ok(())
+    }
+
+    #[test]
+    fn colored_tags_and_merge_deduplicate_and_inherit_color() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut db = database(&tmp.path().join("profile"))?;
+        let root = tmp.path().join("files");
+        fs::create_dir(&root)?;
+        let f1 = root.join("one.txt");
+        let f2 = root.join("two.txt");
+        fs::write(&f1, "a")?;
+        fs::write(&f2, "b")?;
+        tag(&db, &entry(&f1)?, "Робота, Док, важливе")?;
+        tag(&db, &entry(&f2)?, "док, Архів")?;
+
+        set_tag_color(&db, "Док", "#377bea")?;
+        assert!(set_tag_color(&db, "Док", "not-a-color").is_err());
+
+        let list_before = tag_list(&db)?;
+        assert_eq!(
+            list_before.iter().find(|t| t.name == "Док").unwrap().count,
+            2
+        );
+        assert_eq!(
+            list_before.iter().find(|t| t.name == "Док").unwrap().color,
+            "#377bea"
+        );
+
+        let updated = merge_tags(&mut db, &["док".into(), "Робота".into()], "Проєкти", None)?;
+        assert_eq!(updated, 2);
+
+        let list_after = tag_list(&db)?;
+        let merged = list_after.iter().find(|t| t.name == "Проєкти").unwrap();
+        assert_eq!(merged.count, 2);
+        assert_eq!(merged.color, "#377bea");
+        assert!(
+            list_after
+                .iter()
+                .all(|t| t.name != "Робота" && t.name != "Док")
+        );
+
+        let labels_f1: String = db.query_row(
+            "SELECT labels FROM tags WHERE path=?",
+            [string(&f1)?],
+            |r| r.get(0),
+        )?;
+        assert_eq!(labels_f1, "Проєкти, важливе");
+        Ok(())
+    }
+
+    #[test]
+    fn fuzzy_and_indexed_typo_fallback() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut db = database(&tmp.path().join("profile"))?;
+        let latest = AtomicU32::new(0);
+        let root = tmp.path().join("docs");
+        fs::create_dir(&root)?;
+        fs::write(root.join("документ.docx"), "x")?;
+        fs::write(root.join("фото.jpg"), "y")?;
+        assert_eq!(index(&mut db, &string(&root)?)?, 2);
+
+        let res = list(
+            &db,
+            Query {
+                path: string(&root)?,
+                scope: 2,
+                text: "докомнт".into(),
+                ..Default::default()
+            },
+            &latest,
+        )?;
+        assert_eq!(res.total, 1);
+        assert_eq!(res.items[0].name, "документ.docx");
         Ok(())
     }
 }

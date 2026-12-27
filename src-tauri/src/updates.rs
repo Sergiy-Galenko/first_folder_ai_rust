@@ -141,6 +141,29 @@ pub fn check(current: &Version) -> Result<UpdateInfo> {
     Ok(latest()?.inspect(current)?.0)
 }
 
+/// Spawns a verified NSIS installer in silent current-user mode (`/S`) after a
+/// brief delay so the running Viter Files process can exit and unlock its EXE.
+pub fn install_silent(installer_path: &Path) -> Result<()> {
+    ensure!(
+        installer_path.is_file()
+            && installer_path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("exe")),
+        "Інсталятор не знайдено|Installer not found"
+    );
+    let path_str = platform::string(installer_path)?;
+    // Launch detached cmd wrapper that waits 2 s for Viter to quit, then runs silent NSIS install.
+    let cmdline = format!("/C timeout /t 2 /nobreak >nul & start \"\" \"{path_str}\" /S");
+    Command::new("cmd.exe")
+        .creation_flags(0x0800_0000)
+        .raw_arg(cmdline)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    Ok(())
+}
+
 #[derive(Default)]
 pub struct Updater {
     job: Mutex<()>,

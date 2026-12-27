@@ -1,0 +1,77 @@
+/* A single horizontal, virtualized strip. The scroll surface never reflows into rows. */
+.mode3 .browser { flex: 0 0 132px; --zoom: 64px; min-height: 0; }
+.mode3 .list { padding-inline: 0; overflow: auto hidden; }
+.mode3 .sheet { height: 100%; }
+.mode3 .slice { display: flex; height: 100%; right: auto; align-items: stretch; }
+.mode3 .item { flex: 0 0 calc(var(--unit) - 6px); width: calc(var(--unit) - 6px); height: 100%; margin: 0 3px; min-width: 0; }
+.mode3 .item > img { width: 100%; }
+.mode3 .item .filename { font-size: .91em; }
+.mode3 .item .filename small { display: none; }
+.mode3 .stage { margin-bottom: 2px; align-items: center; }
+.mode3 .stage .media { height: 100%; background: transparent; }
+.mode3 .stage .media img, dialog .stage .media img { flex-shrink: 0; margin: auto; }
+.film-controls, .zoom-controls { display: flex; align-items: center; gap: 3px; flex: none; }
+.film-controls {
+  margin: 0 10px; padding: 4px 0; font-variant-numeric: tabular-nums;
+  color: var(--muted); font-size: .9em; overflow-x: auto; white-space: nowrap;
+}
+.film-controls strong {
+  flex: 1; text-align: center; overflow: hidden; text-overflow: ellipsis; font-weight: 550;
+  padding-inline: 6px; color: var(--text);
+}
+.film-controls button, .zoom-controls button { min-height: 28px; padding: 0 7px; flex: none; }
+.zoom-controls { background: var(--hover); border-radius: 9px; padding: 2px; }
+.zoom-controls button.on { color: var(--accent); background: var(--canvas); }
+.zoom-controls [data-act=less]::before { content: "−"; font-size: 18px; }
+.zoom-controls [data-act=larger]::before { content: "+"; font-size: 18px; }
+.mode1 .item { margin-inline: 3px; }
+.selection-rect, .drag-hint {
+  position: fixed; z-index: 5000; pointer-events: none; user-select: none;
+  border: 1px solid var(--accent);
+}
+.selection-rect { background: color-mix(in srgb, var(--accent) 16%, transparent); border-radius: 3px; }
+.drag-hint {
+  background: var(--canvas); color: var(--text); border-radius: 10px;
+  box-shadow: 0 6px 24px #0003; font-weight: 550; padding: 6px 12px;
+}
+.item[data-sweep=true], .item[data-sweep=true]:hover { background: var(--selected); outline: 1px solid var(--accent); outline-offset: -1px; }
+.item[data-sweep=false], .item.selected[data-sweep=false]:hover { background: none; box-shadow: none; }
+[data-drop=true] { outline: 2px dashed var(--accent) !important; outline-offset: -3px; background: var(--selected); }
+.list:focus-visible .item.cursor { outline: 2px solid var(--focus); outline-offset: -3px; }
+:focus-visible:is(button,input,select,textarea,summary,[tabindex]) { outline: 2px solid var(--focus); outline-offset: -2px; }
+:focus-visible:is(button,input,select,textarea,summary,[tabindex]):not(.list) { scroll-margin: 8px; }
+@media(max-height: 590px) {
+  .mode3 .browser { flex-basis: 92px; --zoom: 40px; }
+  .mode3 .item { padding: 3px; gap: 2px; }
+  .mode3 .film-controls { padding: 1px 0; }
+  .mode3 .film-controls button { min-height: 24px; }
+  dialog[open] { max-height: calc(100dvh - 16px); max-width: calc(100vw - 16px); overflow: auto; }
+}
+@container (max-width: 420px) {
+  .film-controls strong { flex-basis: 0; padding: 0; }
+  .film-controls button { padding-inline: 5px; }
+}
+@media(forced-colors: active) {
+  main { --accent: Highlight; --divider: ButtonBorder; --focus: Highlight; --muted: CanvasText; }
+  .item:is(.selected,[data-sweep=true]), .miller-entry[aria-selected=true],
+  button:is(.on,[aria-pressed=true]) {
+    forced-color-adjust: none; background: Highlight !important;
+    color: HighlightText !important; outline: 1px solid Highlight; outline-offset: -1px;
+  }
+  .item.selected :is(.filename,span,small,i), button.on i, .miller-entry[aria-selected=true] i { color: HighlightText; }
+  .item[data-sweep=false] { background: Canvas !important; color: CanvasText !important; outline: none; }
+  .item[data-sweep=false] :is(.filename,span,small,i) { color: CanvasText; }
+  .item.selected i, button.on i, .miller-entry[aria-selected=true] i { background: currentColor; }
+  .folder, .folder::before, .folder::after { forced-color-adjust: auto; border: 1px solid currentColor; }
+  .selection-rect { forced-color-adjust: none; background: transparent; border: 2px dashed Highlight; }
+  .list:focus-visible .item.cursor, :is(input,textarea,select,summary,button,[tabindex]):focus-visible {
+    outline: 2px dashed CanvasText !important; outline-offset: -3px;
+  }
+  .list:focus-visible .item.selected.cursor, button.on:focus-visible { outline-color: HighlightText !important; }
+  .pane.active > button, .tab.on { border-bottom: 2px solid Highlight; }
+  .handle { border-inline-start: 1px solid ButtonBorder; }
+  dialog[open], .error, .waiting, .drag-hint { border: 1px solid CanvasText; }
+  button:disabled { color: GrayText; opacity: 1; }
+  .capacity { border: 1px solid ButtonText; }
+  .capacity span { forced-color-adjust: none; background: Highlight; }
+}

@@ -1,4 +1,4 @@
-mod ai;
+pub(crate) mod ai;
 mod cross;
 mod flow;
 mod rename;

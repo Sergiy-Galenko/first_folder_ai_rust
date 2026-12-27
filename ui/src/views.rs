@@ -1,16 +1,14 @@
 use super::*;
 pub fn icon(name: &str) -> AnyView {
-    if name == "folder" {
-        return view! {<span class="folder"></span>}.into_any();
-    }
     if name.is_empty() {
         return ().into_any();
     }
-    view! {<i aria-hidden="true" style=format!("mask-image:url('icons/{name}.svg')")></i>}
+    let standard = if name == "sparkle" { "star" } else { name };
+    view! {<i class="command-icon" aria-hidden="true" style=format!("--custom-icon:url('icons/{name}.svg');--standard-icon:url('icons/standard/{standard}.svg')")></i>}
         .into_any()
 }
 pub fn toggle(id: &str, key: &str, title: &str, on: bool, label: bool) -> AnyView {
-    view!{<button data-act=id.to_owned() class:on=on aria-label=title.to_owned() title=title.to_owned()>{icon(key)}{if label{title.to_owned()}else{String::new()}}</button>}.into_any()
+    view!{<button data-act=id.to_owned() class:on=on aria-pressed=(id.starts_with("mode:")||id.starts_with("scope:")||id=="fit").then(||on.to_string()) aria-label=title.to_owned() title=title.to_owned()>{icon(key)}{if label{title.to_owned()}else{String::new()}}</button>}.into_any()
 }
 pub fn btn(id: &str, key: &str, title: &str, label: bool) -> AnyView {
     toggle(id, key, title, false, label)
@@ -89,19 +87,34 @@ fn drive_rows() -> AnyView {
     })))
 }
 fn sidebar(a: &App) -> AnyView {
-    let nav = |k: &str, s: &str| toggle(&format!("go:{s}"), k, &a.name(s), a.loc().path == s, true);
+    let nav = |k: &str, s: &str| {
+        if folder_tint(a, s) != 0 || appearance::has_icon(a, s) {
+            view!{<button data-act=format!("go:{s}") title=s.to_owned() aria-label=a.name(s) class:on=a.loc().path==s>
+                {folder_icon(a,s)}{a.name(s)}
+            </button>}.into_any()
+        } else {
+            toggle(&format!("go:{s}"), k, &a.name(s), a.loc().path == s, true)
+        }
+    };
+    let layout = &a.prefs.panels;
     view!{
- <header><b class="brand"></b><strong>"Viter Files"</strong>{bar(a,&["side"])}</header>
+ <header>{desktop::traffic(a)}<b class="brand"></b><strong>"Viter Files"</strong>{bar(a,&["side"])}</header>
  <div class="places">
- {nav("clock","@recent")}{nav("star","@pins")}{nav("tags","@tags")}
- <details open><summary>{a.tr("Місця|Locations").to_owned()}</summary>
+ {layout.groups[1].iter().filter(|id|!layout.hidden(id)).map(|id|match id.as_str(){
+ "recent"=>nav("clock","@recent"),
+ "favorites"=>nav("star","@pins"),
+ "tag-list"=>nav("tags","@tags"),
+ "locations"=>view!{<details open><summary>{a.tr("Місця|Locations").to_owned()}</summary>
  {a.places.iter().map(|(k,s)|nav(k,s)).collect_view()}
- {a.pins.iter().filter(|s|!a.places.iter().any(|x|x.1==**s)).map(|s|nav("pin",s)).collect_view()}</details>
- {(!a.smart.is_empty()).then(||view!{<details open><summary>{a.tr("Розумні папки|Smart folders").to_owned()}</summary>
- {a.smart.keys().map(|k|view!{<div class="line">{btn(&format!("smart:{k}"),"folder-search",k,true)}{btn(&format!("forget:{k}"),"x",a.tr("Прибрати запит|Remove search"),false)}</div>}).collect_view()}</details>})}
- <details open><summary>{a.tr("Диски|Drives").to_owned()}</summary>
- {drive_rows}</details>
- {btn("bin","trash-2",a.tr("Кошик|Recycle Bin"),true)}
+ {a.pins.iter().filter(|s|!a.places.iter().any(|x|x.1==**s)).map(|s|nav("pin",s)).collect_view()}</details>}.into_any(),
+ "smart" if !a.smart.is_empty()=>view!{<details open><summary>{a.tr("Розумні папки|Smart folders").to_owned()}</summary>
+ {a.smart.keys().map(|k|view!{<div class="line">{btn(&format!("smart:{k}"),"folder-search",k,true)}{btn(&format!("forget:{k}"),"x",a.tr("Прибрати запит|Remove search"),false)}</div>}).collect_view()}</details>}.into_any(),
+ "drives"=>view!{<details open><summary>{a.tr("Диски|Drives").to_owned()}</summary>{drive_rows}
+ {a.mtp_devices.iter().map(|d|btn(&format!("open-mtp:{}",d.path),"hard-drive",&d.name,true)).collect_view()}
+ </details>}.into_any(),
+ "bin"=>btn("bin","trash-2",a.tr("Кошик|Recycle Bin"),true),
+ _=>().into_any(),
+ }).collect_view()}
  </div>
  {updates::button(a)}
  {btn("settings","settings",a.tr("Налаштування|Settings"),true)}
@@ -109,15 +122,22 @@ fn sidebar(a: &App) -> AnyView {
 }
 fn tabs(a: &App) -> AnyView {
     let p = a.pane();
+    let layout = &a.prefs.panels;
     view!{<div class="tabs" id="tabs">{p.tabs.iter().enumerate().map(|(i,t)|view!{<div class="tab" class:current=i==p.index>
- <button data-act=format!("tab:{i}") title=t.loc.path.clone()>{icon(if t.pinned{"pin"}else{"folder"})}<span>{a.name(&t.loc.path)}</span></button>
+ <button data-act=format!("tab:{i}") title=t.loc.path.clone()>{if t.pinned{icon("pin")}else{folder_icon(a,&t.loc.path)}}<span>{a.name(&t.loc.path)}</span></button>
  {(!t.pinned).then(||btn(&format!("close:{i}"),"x",a.tr("Закрити|Close"),false))}</div>}).collect_view()}
  </div>{bar(a,&["newtab"])}<div class="grow"></div>
+ {a.private_session.then(||view!{<span class="private-badge" title=a.tr("Окрема приватна сесія: історія, полиця й кеш не зберігаються|Separate private session: history, shelf and cache are not saved").to_owned()>{icon("eye")}{a.tr("Приватна|Private").to_owned()}</span>})}
  <div class="tools">
- <button id="files-tool" title=a.tr("Файлові операції|File operations").to_owned()>{icon("files")}<span>{a.tr("Операції|File tools").to_owned()}</span></button>
- <button id="developer" title=a.tr("Інструменти розробника|Developer tools").to_owned()>{icon("file-code")}<span>{a.tr("Розробка|Developer").to_owned()}</span></button>
- <button id="storage" title=a.tr("Аналіз диска|Disk analysis").to_owned()>{icon("hard-drive")}<span>{a.tr("Аналіз диска|Disk usage").to_owned()}</span></button>
- <button id="ai-tool" title="Viter AI" aria-label="Viter AI"><span>"Viter "</span>"AI"</button>
+ {layout.groups[0].iter().filter_map(|id| COMMANDS.iter().find(|c|c.0==id)).map(|c|{
+     let external=matches!(c.0,"files-tool"|"developer"|"storage"|"ai-tool");
+     let title=label(a,c.0);
+     view!{<button id=external.then_some(c.0) data-act=(!external).then_some(c.0) hidden=layout.hidden(c.0) title=title.clone() aria-label=title>
+       {if c.0=="ai-tool"{view!{{icon("sparkle")}{layout.labels.then(||view!{<span>"Viter "</span>})}"AI"}.into_any()}else{
+         view!{{icon(c.2)}{layout.labels.then(||view!{<span>{item_title(a,c.0).to_owned()}</span>})}}.into_any()
+       }}
+     </button>}
+ }).collect_view()}
  </div>{bar(a,&["palette","split"])}}.into_any()
 }
 fn navigation(a: &App) -> AnyView {
@@ -130,28 +150,6 @@ fn navigation(a: &App) -> AnyView {
         view!{<button disabled=disabled data-act=c.0 title=title.clone() aria-label=title>{icon(c.2)}</button>}
     }).collect_view().into_any()
 }
-fn crumbs(a: &App) -> AnyView {
-    let path = &a.loc().path;
-    if path.starts_with('@') {
-        return btn("path", "folder", &a.name(path), true);
-    }
-    let mut parts = Vec::new();
-    let mut current = String::new();
-    for part in path.split('\\') {
-        if !part.is_empty() {
-            current.push_str(part);
-            if current.ends_with(':') {
-                current.push('\\')
-            }
-            parts.push((part.to_owned(), current.clone()));
-        }
-        if !current.ends_with('\\') || part.is_empty() {
-            current.push('\\')
-        }
-    }
-    view!{{btn("path","folder-open",a.tr("Шлях · Ctrl+L|Path · Ctrl+L"),false)}
- {parts.iter().enumerate().map(|(i,(s,p))|view!{{(i>0).then(||icon("chevron-right"))}<button title=p.clone() data-act=format!("go:{p}")><span>{s.clone()}</span></button>}).collect_view()}}.into_any()
-}
 fn heading(a: &App) -> AnyView {
     let l = a.loc();
     view!{<h1 title=l.path.clone()>{a.name(&l.path)}</h1>
@@ -159,11 +157,19 @@ fn heading(a: &App) -> AnyView {
  {(!l.selected.is_empty()&&!a.running&&a.modal!="plan"&&!a.pane().busy).then(||view!{
  <div class="selection-actions">{bar(a,&["copy","cut","rename"])}
  {if l.selected.len()==1{bar(a,&["quick"])}else{btn("organize","layers",a.tr("Розкласти|Organize"),false)}}</div>})}
+ {view_controls(a)}}.into_any()
+}
+fn view_controls(a: &App) -> AnyView {
+    let l = a.loc();
+    view!{
  {(!l.path.starts_with('@')).then(||bar(a,&["mkdir"]))}
  <div class="modes">{["list","layout-grid","columns-3","gallery-horizontal-end"].iter().enumerate().map(|(i,k)|toggle(&format!("mode:{i}"),k,a.tr(["Список|List","Сітка|Grid","Колонки|Columns","Галерея|Gallery"][i]),l.mode==i as u8,false)).collect_view()}</div>
  {bar(a,&["sort","more"])}}.into_any()
 }
 fn graphic(a: &App, e: &Entry) -> AnyView {
+    if e.dir {
+        return view! {<span class="glyph folder">{folder_icon(a,&e.path)}</span>}.into_any();
+    }
     if a.prefs.thumbs
         && e.kind() == "image"
         && let Some(src) = a.thumbs.get(&format!("{}{}", e.path, e.version))
@@ -171,7 +177,7 @@ fn graphic(a: &App, e: &Entry) -> AnyView {
     {
         return view! {<img draggable="false" alt="" src=src.clone()/>}.into_any();
     }
-    view!{<span class=format!("glyph {} {}",e.kind(),e.ext.chars().filter(char::is_ascii_alphanumeric).take(8).collect::<String>())>{icon(e.kind())}</span>}.into_any()
+    view!{<span class=format!("glyph {} {}",e.kind(),e.ext.chars().filter(char::is_ascii_alphanumeric).take(8).collect::<String>())>{appearance::file_icon(a.prefs.icon_set,&e.ext,e.kind())}</span>}.into_any()
 }
 fn media(a: &App, e: &Entry) -> AnyView {
     let (url, text) = &a.preview;
@@ -186,7 +192,7 @@ fn media(a: &App, e: &Entry) -> AnyView {
             String::new()
         } else {
             format!(
-                "max-width:none;max-height:none;width:{}%;margin:auto",
+                "max-width:none;max-height:none;width:auto;height:auto;flex:none;zoom:{}%;margin:auto",
                 a.scale
             )
         };
@@ -254,17 +260,35 @@ fn inspector(a: &App) -> AnyView {
  {field("Змінено|Modified",e.modified.clone())}{field("Створено|Created",e.created.clone())}
  {field("Шлях|Path",e.path.clone())}
  {(!a.preview.0.is_empty()&&count==1).then(||field(if e.ext=="pdf"{"Сторінка|Page"}else{"Розміри|Dimensions"},a.preview.1.clone()))}
- {field("Теги|Tags",e.tags.clone())}
+ {(count==1).then(||a.exif.as_ref().map(|info|smart::exif_rows(a,info)))}
+ {(!e.tags.is_empty()).then(||view!{<dt>{a.tr("Теги|Tags").to_owned()}</dt><dd class="tag-list">{smart::tag_badges(a,&e.tags)}</dd>})}
  </dl>
- {(count==1).then(||view!{<div class="group">{commands(a,&["tags","props"])}</div>})}
+ {(count==1).then(||view!{<div class="group">{commands(a,&["tags","tagmanager","props"])}</div>})}
  }.into_any()
 }
 pub fn geometry(p: &Pane, prefs: &Prefs) -> (i32, i32) {
     match p.loc().mode {
-        1 => (prefs.zoom + 76, (p.width / (prefs.zoom + 54)).max(1)),
-        3 => (122, (p.width / 122).max(1)),
+        1 => {
+            let padding = match prefs.desktop {
+                desktop::Desktop::MacOS => 50,
+                desktop::Desktop::Linux => 66,
+                desktop::Desktop::Windows => 76,
+            };
+            (
+                prefs.zoom + padding + (prefs.lines - 1) * (prefs.font * 3 / 2),
+                (p.width / (prefs.zoom + 54)).max(1),
+            )
+        }
+        3 => (120, 1),
         _ => (prefs.row, 1),
     }
+}
+fn window_range(p: &Pane, prefs: &Prefs) -> std::ops::Range<i32> {
+    let (unit, cols) = geometry(p, prefs);
+    let viewport = if p.loc().mode == 3 { p.width } else { p.height };
+    let len = p.rows.len() as i32;
+    let first = ((p.loc().scroll / unit - 2).max(0) * cols).min(len);
+    first..(first + (viewport / unit + 6) * cols).min(len)
 }
 fn rows(a: &App, i: usize) -> AnyView {
     let p = &a.panes[i];
@@ -277,9 +301,10 @@ fn rows(a: &App, i: usize) -> AnyView {
         return view!{<div class="empty">{icon("folder-open")}<p>{a.tr(if p.busy{"Завантаження…|Loading…"}else if !l.text.is_empty(){"Збігів немає|No matches"}else{"У цій папці поки немає файлів|No files here yet"}).to_owned()}</p>
  {if !l.text.is_empty(){commands(a,&["clear"])}else if !p.busy&&!l.path.starts_with('@'){commands(a,&["mkdir"])}else{().into_any()}}</div>}.into_any();
     }
-    let first = (l.scroll / h - 2).max(0) * cols;
+    let range = window_range(p, &a.prefs);
+    let first = range.start;
     let len = p.rows.len() as i32;
-    let end = (first + ((p.height / h) + 6) * cols).min(len);
+    let end = range.end;
     let mut pending = Vec::new();
     let mut visible = HashSet::new();
     let entries=(first..end).map(|idx|{
@@ -291,19 +316,61 @@ fn rows(a: &App, i: usize) -> AnyView {
  }
  let cut=a.cut.contains(&e.path);
  let name=&e.name;let (base,ext)=if !e.dir&&name.rfind('.').is_some_and(|x|x>0){name.split_at(name.rfind('.').unwrap())}else{(name.as_str(),"")};
- view!{<div class="item" id=format!("r{i}-{idx}") data-row=idx data-pane=i data-folder=e.dir.to_string() role="option" aria-selected=selected.to_string() class:selected=selected class:cut=cut class:cursor=l.cursor==e.path title=e.path.clone()>
+ view!{<div class="item" id=format!("r{i}-{idx}") data-row=idx data-pane=i data-folder=e.dir.to_string() role="option" aria-setsize=len aria-posinset={idx+1} aria-label=format!("{}, {}{}",e.name,if e.dir{a.tr("Папка|Folder")}else{&e.ext},e.size.map(|s|format!(", {}",a.bytes(Some(s)))).unwrap_or_default()) aria-selected=selected.to_string() class:selected=selected class:cut=cut class:cursor=l.cursor==e.path title=e.path.clone()>
  {graphic(a,e)}
  <div class="filename"><div><span>{base.to_owned()}</span><span>{ext.to_owned()}</span></div>
  {(l.scope!=0||l.path.starts_with('@')).then(||view!{<small>{parent(&e.path)}</small>})}</div>
  {cut.then(||icon("scissors"))}
- {(l.mode==0).then(||view!{<span class="date">{e.modified.clone()}</span><span class="type">{if e.dir{a.tr("Папка|Folder").to_string()}else{e.ext.to_uppercase()}}</span><span class="size">{a.bytes(e.size)}</span><span class="tags">{e.tags.clone()}</span>})}
+ {(l.mode==2&&e.dir).then(||icon("chevron-right"))}
+ {(l.mode==0).then(||view!{<span class="date">{e.modified.clone()}</span><span class="type">{if e.dir{a.tr("Папка|Folder").to_string()}else{e.ext.to_uppercase()}}</span><span class="size">{a.bytes(e.size)}{match e.cloud_state(){"online-only"=>format!(" · {}",a.tr("Хмара|Cloud")),"pinned"=>format!(" · {}",a.tr("Локально|Pinned")),_=>String::new()}}</span><span class="tags">{smart::tag_badges(a,&e.tags)}</span>})}
  </div>}
  }).collect_view();
     if !pending.is_empty() || a.visible_thumbs[i] != visible {
         let revision = p.id;
         later(move || thumbnails(i, revision, visible, pending))
     }
-    view!{<div class="sheet" style=format!("height:{}px;--cols:{cols};--unit:{h}px",((len+cols-1)/cols)*h)><div class="slice" style:top=format!("{}px",first/cols*h)>{entries}</div></div>}.into_any()
+    let (sheet, slice) = if l.mode == 3 {
+        (
+            format!("width:{}px;--unit:{h}px", len * h),
+            format!("left:{}px", first * h),
+        )
+    } else {
+        (
+            format!(
+                "height:{}px;--cols:{cols};--unit:{h}px",
+                ((len + cols - 1) / cols) * h
+            ),
+            format!("top:{}px", first / cols * h),
+        )
+    };
+    view!{<div class="sheet" data-total=len data-cols=cols data-unit=h data-revision=p.id style=sheet><div class="slice" style=slice>{entries}</div></div>}.into_any()
+}
+fn zoom_controls(a: &App) -> AnyView {
+    view!{
+        <div class="zoom-controls" role="group" aria-label=a.tr("Масштаб|Zoom").to_owned()>
+            {toggle("fit","",a.tr("Вписати|Fit"),a.scale==0,true)}
+            {btn("less","",a.tr("Зменшити|Zoom out"),false)}
+            <button data-act="actual" title=a.tr("Фактичний розмір|Actual size").to_owned()>{format!("{}%",if a.scale==0 {100} else {a.scale})}</button>
+            {btn("larger","",a.tr("Збільшити|Zoom in"),false)}
+        </div>
+    }.into_any()
+}
+fn gallery(a: &App, i: usize) -> AnyView {
+    let p = &a.panes[i];
+    let selected = p.current();
+    let active = a.active == i;
+    view!{
+        <div class="stage">{selected.map(|e|if active{media(a,e)}else{graphic(a,e)}).unwrap_or_else(||view!{<div class="gallery-hint">{icon("gallery-horizontal-end")}{a.tr("Виберіть файл для перегляду|Select a file to preview").to_owned()}</div>}.into_any())}</div>
+        {(!p.rows.is_empty() && active).then(|| view!{
+            <div class="film-controls">
+                <button data-act="gallery-prev" aria-label=a.tr("Попередній файл|Previous file").to_owned() disabled=p.current_index().unwrap_or(0)==0>{icon("arrow-left")}</button>
+                <span>{format!("{} / {}",p.current_index().map_or(0, |ix|ix+1), p.rows.len())}</span>
+                <button data-act="gallery-next" aria-label=a.tr("Наступний файл|Next file").to_owned() disabled=p.current_index().is_some_and(|ix|ix+1==p.rows.len())>{icon("arrow-right")}</button>
+                <strong>{selected.map(|e|e.name.clone()).unwrap_or_default()}</strong>
+                {a.preview.0.starts_with("data:").then(||zoom_controls(a))}
+            </div>
+        })}
+    }.into_any()
 }
 fn thumbnails(i: usize, revision: u32, visible: HashSet<String>, items: Vec<Entry>) {
     if read(|a| a.panes[i].id != revision) {
@@ -357,14 +424,26 @@ fn thumbnails(i: usize, revision: u32, visible: HashSet<String>, items: Vec<Entr
 fn pane(i: usize) -> AnyView {
     view!{<section class=move||{track();read(|a|format!("pane mode{} {} {}",a.panes[i].loc().mode,if a.active==i{"active"}else{""},if a.panes[i].busy{"busy"}else{""}))} data-pane=i>
  {move||{track();read(|a|{let p=&a.panes[i];let l=p.loc();if l.mode==3 {track_preview();} view!{
- {a.prefs.split.then(||view!{<button data-act=format!("activate:{i}") title=l.path.clone()>{icon(if l.text.is_empty(){"folder"}else{"search"})}<span>{if l.text.is_empty(){l.path.clone()}else{format!("{}  ·  {}",l.text,a.name(&l.path))}}</span></button>})}
+ {a.prefs.split.then(||view!{<button data-act=format!("activate:{i}") title=l.path.clone()>{if l.text.is_empty(){folder_icon(a,&l.path)}else{icon("search")}}<span>{if l.text.is_empty(){l.path.clone()}else{format!("{}  ·  {}",l.text,a.name(&l.path))}}</span></button>})}
  {(l.mode==0).then(||view!{<div class="headers">{["Назва|Name","Змінено|Modified","Тип|Type","Розмір|Size","Теги|Tags"].iter().enumerate().map(|(j,s)|view!{<button class=["name","date","type","size","tags"][j] data-act=format!("sortby:{}",j+1)>{a.tr(s).to_string()}{if (l.sort>0||l.text.is_empty())&&l.sort.max(1)==j as u8+1{if l.rev{" ↓"}else{" ↑"}}else{""}}</button>}).collect_view()}</div>})}
- {(l.mode==3).then(||view!{<div class="stage">{p.current().map(|e|if a.active==i{media(a,e)}else{graphic(a,e)}).unwrap_or_else(||view!{<div class="gallery-hint">{icon("gallery-horizontal-end")}{a.tr("Виберіть файл для перегляду|Select a file to preview").to_owned()}</div>}.into_any())}</div>})}
+ {(l.mode==3).then(||gallery(a,i))}
  }})}}
- <div class="browser">
- {move||{track();read(|a|{let p=&a.panes[i];(p.loc().mode==2).then(||view!{<div class="ancestors">{p.loc().path.match_indices('\\').map(|(j,_)|{let s=&p.loc().path[..=j];btn(&format!("go:{s}"),"folder",&a.name(s),true)}).collect_view()}<hr/>{p.siblings.iter().map(|s|toggle(&format!("go:{s}"),"folder",&a.name(s),s==&p.loc().path,true)).collect_view()}</div>})})}}
- <div class="list" role="listbox" aria-busy=move||{track();read(|a|a.panes[i].busy.to_string())} aria-multiselectable="true" aria-activedescendant=move||{track();read(|a|{let p=&a.panes[i];p.current_index().map(|ix|format!("r{i}-{ix}"))})} aria-label="Files" id=format!("list{i}") tabindex="0" on:scroll=move |_|measure(i)>
- {move||{track();SCROLL.with(|s|s[i].track());read(|a|rows(a,i))}}</div></div>
+ <div class="browser" id=format!("columns{i}") on:scroll=move |_|columns::layout(i)>
+ {columns::levels(i)}
+ <div class="miller-current" style:width=move||columns::width(i,None)>
+ {columns::title(i)}
+ <div class="list" role="listbox" aria-busy=move||{track();read(|a|a.panes[i].busy.to_string())} aria-multiselectable="true"
+ aria-orientation=move||{track();read(|a|if a.panes[i].loc().mode==3{"horizontal"}else{"vertical"})}
+ aria-activedescendant=move||{track();SCROLL.with(|s|s[i].track());read(|a|{let p=&a.panes[i];p.current_index().filter(|&ix|window_range(p,&a.prefs).contains(&(ix as i32))).map(|ix|format!("r{i}-{ix}"))})}
+ aria-label=move||{track();read(|a|{
+    let p=&a.panes[i];
+    let title=if !a.prefs.split {"Файли|Files"} else if i==0 {"Ліва панель|Left pane"} else {"Права панель|Right pane"};
+    let active=if a.prefs.split && a.active==i {a.tr(", активна|, active")} else {""};
+    format!("{}{active}, {}",a.tr(title),a.name(&p.loc().path))
+ })} id=format!("list{i}") tabindex="0" on:scroll=move |_|measure(i)>
+ {move||{track();SCROLL.with(|s|s[i].track());read(|a|rows(a,i))}}</div>
+ {columns::handle(i,None)}
+ </div></div>
  </section>}.into_any()
 }
 fn searchbar(a: &App) -> AnyView {
@@ -388,12 +467,19 @@ pub fn Root() -> impl IntoView {
         measure(1)
     });
     view! {
-    <main class=move||{track();read(|a|format!("theme{} {} {} {} {}",a.prefs.theme,if a.prefs.side{"side"}else{""},if a.prefs.split{"split"}else{""},if a.prefs.motion{""}else{"still"},if a.prefs.info{"info"}else{""}))}
+    <main lang=move||{track();read(|a|if a.prefs.en{"en"}else{"uk"})} class=move||{track();read(|a|format!("theme{} {} {} {} {} {}",a.prefs.theme,if a.prefs.side{"side"}else{""},if a.prefs.split{"split"}else{""},if a.prefs.motion{""}else{"still"},if a.prefs.info{"info"}else{""},if a.private_session{"private-session"}else{""}))}
+    data-icons=move||{track();read(|a|a.prefs.icon_set.id())}
+    data-desktop=move||{track();read(|a|a.prefs.desktop.id())}
     style=move||{track();read(|a|a.prefs.css())} on:mousemove=resize_move on:mousedown=start_drag on:mouseup=end_drag on:wheel=wheel on:click=click on:contextmenu=context on:auxclick=middle on:change=option_change>
-    <aside>{move||{track();read(sidebar)}}<div class="handle" data-resize="left" tabindex="0" role="separator" aria-label="Sidebar width" aria-orientation="vertical" on:dblclick=move |_|{change(|a|a.prefs.left=228);persist()}></div></aside>
+    <div id="wallpaper" aria-hidden="true"></div>
+    <aside>{move||{track();read(sidebar)}}<div class="handle" data-resize="left" tabindex="0" role="separator" aria-label=move||{track();read(|a|a.tr("Ширина бічної панелі|Sidebar width").to_owned())} aria-valuemin="184" aria-valuemax="340" aria-valuenow=move||{track();read(|a|a.prefs.left)} aria-orientation="vertical" on:dblclick=move |_|{change(|a|a.prefs.left=228);persist()}></div></aside>
     <article>
     <header>{move||{track();read(tabs)}}</header>
-    <nav>{move||{track();read(|a|view!{{(!a.prefs.side).then(||bar(a,&["side"]))}{navigation(a)}<div class="crumbs">{crumbs(a)}</div>})}}
+    <nav class:search-first=move||{track();read(|a|a.prefs.panels.search_left)}>{move||{track();read(|a|view!{
+        {(!a.prefs.side).then(||view!{{desktop::traffic(a)}{bar(a,&["side"])}})}
+        {navigation(a)}{address::view_bar(a)}
+        {(a.prefs.desktop!=desktop::Desktop::Windows).then(||view!{<div class="desktop-actions">{view_controls(a)}</div>})}
+    })}}
     <div class="search">{icon("search")}<input id="search" autocomplete="off" aria-label=move||{track();read(|a|a.tr("Пошук|Search").to_owned())} placeholder=move||{track();read(|a|format!("{}   {}",a.tr("Пошук|Search"),COMMANDS.iter().find(|c|c.0=="search").map_or("",|c|key_for(a,c))))} on:input=move |_|search_input()/>{move||{track();read(|a|(!a.loc().text.is_empty()).then(||bar(a,&["clear"])))}}{move||{track();read(|a|bar(a,&["content"]))}}</div>
     {move||{track();read(|a|{
         let item=a.pane().current();
@@ -408,9 +494,9 @@ pub fn Root() -> impl IntoView {
     <div class="heading">{move||{track();read(heading)}}</div>
     <div class="panes">{pane(0)}{pane(1)}</div>
     </div>
-    {move||{track();read(|a|{if a.modal=="plan"{view!{<div class="right planner">{plan_view(a)}</div>}.into_any()}else if a.prefs.info{track_preview();view!{<div class="right"><div class="handle" data-resize="right" tabindex="0" role="separator" aria-label="Inspector width" aria-orientation="vertical" on:dblclick=move |_|{change(|a|a.prefs.right=308);persist()}></div><div class="line inspector-title"><strong>{a.tr("Відомості|Details").to_owned()}</strong><div class="grow"></div>{(a.loc().selected.len()==1).then(||bar(a,&["quick"]))}{btn("info","x",a.tr("Закрити інспектор|Close inspector"),false)}</div>{inspector(a)}</div>}.into_any()}else{().into_any()}})}}
+    {move||{track();read(|a|{if a.modal=="plan"{view!{<div class="right planner">{plan_view(a)}</div>}.into_any()}else if a.prefs.info{track_preview();view!{<div class="right"><div class="handle" data-resize="right" tabindex="0" role="separator" aria-label=a.tr("Ширина інспектора|Inspector width").to_owned() aria-valuemin="260" aria-valuemax="440" aria-valuenow=a.prefs.right aria-orientation="vertical" on:dblclick=move |_|{change(|a|a.prefs.right=308);persist()}></div><div class="line inspector-title"><strong>{a.tr("Відомості|Details").to_owned()}</strong><div class="grow"></div>{(a.loc().selected.len()==1).then(||bar(a,&["quick"]))}{btn("info","x",a.tr("Закрити інспектор|Close inspector"),false)}</div>{inspector(a)}</div>}.into_any()}else{().into_any()}})}}
     </div>
-    {move||{track();read(|a|(!a.message.is_empty()).then(||view!{<div class="error" role="alert">{icon("circle-alert")}<span>{a.message.clone()}</span>{bar(a,&["refresh","dismiss"])}</div>}))}}
+    {move||{track();read(|a|(!a.message.is_empty()).then(||view!{<div class="error" role="alert">{icon("circle-alert")}<span>{a.diagnostic(&a.message)}</span>{bar(a,&["refresh","dismiss"])}</div>}))}}
     {move||{track();read(|a|(a.waiting>0 && !a.running).then(||view!{<div class="waiting">{icon("history")}<span>{format!("{} · {}",a.tr("Незавершені копіювання|Unfinished transfers"),a.waiting)}</span><button data-act="queue-tool">{a.tr("Відкрити чергу|Open queue").to_owned()}{icon("arrow-right")}</button></div>}))}}
     <div id="disk-alerts"></div>
     <footer>{move||{track();read(|a|{
@@ -420,18 +506,25 @@ pub fn Root() -> impl IntoView {
     <div class="grow"></div>
     {(p.busy&&!p.loc().text.is_empty()).then(||btn("clear","x",a.tr("Припинити пошук|Cancel search"),true))}
     {a.prefs.split.then(||bar(a,&["switchpane"]))}
-    {(p.loc().mode==1).then(||view!{<input aria-label="Zoom" data-option="zoom" type="range" min="40" max="160" value=a.prefs.zoom/>})}
+    {(p.loc().mode==1).then(||view!{<input aria-label=a.tr("Розмір мініатюр|Thumbnail size").to_owned() data-option="zoom" type="range" min="40" max="160" value=a.prefs.zoom/>})}
     {(a.running && a.transfer_active).then(||btn("pausetransfer","",a.tr(if a.paused{"Продовжити|Resume"}else{"Пауза|Pause"}),true))}
-    {a.running.then(||commands(a,&["stop"]))}<button id="queue-tool" title=a.tr("Черга копіювання|Copy queue").to_owned()>{icon("copy")}{a.tr("Черга|Queue").to_owned()}</button>{bar(a,&["journal"])}{btn("shelf","inbox",&format!("{}  {}",a.tr("Полиця|Shelf"),a.shelf.len()),true)}}
+    {a.running.then(||commands(a,&["stop"]))}
+    {a.prefs.panels.groups[2].iter().map(|id|match id.as_str(){
+       "queue-tool"=>view!{<button id="queue-tool" hidden=a.prefs.panels.hidden(id) title=a.tr("Черга копіювання|Copy queue").to_owned()>{icon("copy")}{a.tr("Черга|Queue").to_owned()}</button>}.into_any(),
+       "journal" if !a.prefs.panels.hidden(id)=>bar(a,&["journal"]),
+       "shelf" if !a.prefs.panels.hidden(id)=>btn("shelf","inbox",&format!("{}  {}",a.tr("Полиця|Shelf"),a.shelf.len()),true),
+       _=>().into_any()
+    }).collect_view()}}
     })}}</footer>
     </article>
     <input hidden id="tool-go" on:change=move |_|{let path=input("tool-go").value();if path.is_empty(){refresh()}else{go(&path)}}/>
+    <input hidden id="file-gesture" on:change=move |_|gestures::receive()/>
     <input hidden id="compare-plan" on:change=move |_|tools::decisions()/>
     <input hidden id="refresh-queue" on:change=move |_|tools::queue_status()/>
-    <dialog id="workbench"></dialog>
+    <dialog id="workbench" aria-label=move||{track();read(|a|a.tr("Інструменти|Tools").to_owned())}></dialog>
     <input hidden id="tool-selection" on:input=move |_|{input("tool-selection").set_value(&read(|a|serde_json::to_string(&a.pane().chosen().iter().map(|e|&e.path).collect::<Vec<_>>()).unwrap()))}/>
     <button hidden id="batch-rename"></button>
-    <dialog id="dialog" on:cancel=move |e:web_sys::Event|{e.prevent_default();close_modal()}>
+    <dialog id="dialog" aria-label=move||{track();read(|a|{let title=COMMANDS.iter().find(|c|c.0==a.modal).map(|c|c.1).unwrap_or(match a.modal.as_str(){"context"=>"Дії з файлами|File actions","report"=>"Результат|Report","quick"=>"Перегляд|Preview","tabmenu"=>"Вкладки|Tabs",_=>"Viter Files"}); a.tr(title).to_owned()})} on:cancel=move |e:web_sys::Event|{e.prevent_default();close_modal()}>
     {move||{track();read(dialog_content)}}
     </dialog>
     </main>}
@@ -466,7 +559,7 @@ fn plan_view(a: &App) -> AnyView {
     view!{
  <div class="line"><h2>{if a.rule>0&&matches!(p.action.as_str(),"move"|"copy"){a.tr("Розкласти|Organize").to_owned()}else{verb.to_owned()}}</h2><div class="grow"></div>{btn("cancel","x",a.tr("Закрити|Close"),false)}</div>
  {matches!(p.action.as_str(),"move"|"copy").then(||view!{
- <div class="line"><input id="destination" aria-label="Destination" value=a.draft_root.as_ref().unwrap_or(&a.dest).clone() on:input=move|ev|edit(|a|a.draft_root=Some(event_target_value(&ev)))/>{btn("destination","check",a.tr("Оновити план|Update plan"),false)}</div>
+ <div class="line"><input id="destination" aria-label=a.tr("Шлях призначення|Destination").to_owned() value=a.draft_root.as_ref().unwrap_or(&a.dest).clone() on:input=move|ev|edit(|a|a.draft_root=Some(event_target_value(&ev)))/>{btn("destination","check",a.tr("Оновити план|Update plan"),false)}</div>
  <div class="group">{["Разом|Flat","Тип|Type","Місяць|Month","Тег|Tag"].iter().enumerate().map(|(i,s)|toggle(&format!("rule:{i}"),"",a.tr(s),a.rule==i,true)).collect_view()}
  {btn("method","",a.tr(if p.action=="move"{"Копіювати натомість|Switch to copy"}else{"Перемістити натомість|Switch to move"}),true)}</div>})}
  {matches!(p.action.as_str(),"rename"|"copy"|"move").then(||btn("updateplan","refresh-cw",a.tr("Перевірити адреси|Validate paths"),true))}
@@ -482,8 +575,8 @@ fn plan_view(a: &App) -> AnyView {
  (count>0).then(||view!{<button class="compare-plan" disabled=a.planning data-act="compareplan">{icon("files")}{format!("{} · {count}",a.tr("Порівняти конфлікти|Compare conflicts"))}{icon("arrow-right")}</button>})}
  <div class="steps">{p.steps.iter().enumerate().skip(if p.action=="zip"{0}else{start}).take(PLAN_PAGE).map(|(i,s)|view!{
  <div class="step"><input type="checkbox" aria-label=s.source.name.clone() checked=!a.excluded.contains(&i) data-act=format!("exclude:{i}")/><div><b title=s.source.path.clone()>{s.source.name.clone()}</b><small>{format!("→ {}",s.dest)}</small>
- {matches!(p.action.as_str(),"rename"|"copy"|"move").then(||view!{<details><summary>{a.tr("Змінити адресу|Edit destination").to_owned()}</summary><input aria-label="Destination" id=format!("out{i}") value=a.draft_paths.get(&i).unwrap_or(&s.dest).clone() on:input=move|ev|edit(|a|{let v=event_target_value(&ev);if v==a.plan.steps[i].dest{a.draft_paths.remove(&i);}else{a.draft_paths.insert(i,v);}})/></details>})}
- {(p.action=="rename"&&!s.source.dir&&s.dest.rsplit_once('.').map_or("",|x|x.1).to_lowercase()!=s.source.ext).then(||view!{<em>{a.tr("Зміниться розширення|Extension will change").to_owned()}</em>})}{s.conflict.then(||view!{<strong>{a.tr(if a.excluded.contains(&i){"Пропустити|Skip"}else{"Зберегти обидва|Keep both"}).to_owned()}</strong>})}<em>{s.error.clone()}</em></div></div>}).collect_view()}</div>
+ {matches!(p.action.as_str(),"rename"|"copy"|"move").then(||view!{<details><summary>{a.tr("Змінити адресу|Edit destination").to_owned()}</summary><input aria-label=a.tr("Шлях призначення|Destination").to_owned() id=format!("out{i}") value=a.draft_paths.get(&i).unwrap_or(&s.dest).clone() on:input=move|ev|edit(|a|{let v=event_target_value(&ev);if v==a.plan.steps[i].dest{a.draft_paths.remove(&i);}else{a.draft_paths.insert(i,v);}})/></details>})}
+ {(p.action=="rename"&&!s.source.dir&&s.dest.rsplit_once('.').map_or("",|x|x.1).to_lowercase()!=s.source.ext).then(||view!{<em>{a.tr("Зміниться розширення|Extension will change").to_owned()}</em>})}{s.conflict.then(||view!{<strong>{a.tr(if a.excluded.contains(&i){"Пропустити|Skip"}else{"Зберегти обидва|Keep both"}).to_owned()}</strong>})}<em>{a.diagnostic(&s.error)}</em></div></div>}).collect_view()}</div>
  <button disabled=blocked class="primary" data-act="execute">{format!("{verb} · {n}")}</button>
  }.into_any()
 }
@@ -493,7 +586,7 @@ fn context_menu(a: &App) -> AnyView {
     if count == 0 {
         if !a.loc().path.starts_with('@') {
             groups.push(vec!["mkdir", "file", "paste"]);
-            groups.push(vec!["pin", "remember", "compare"]);
+            groups.push(vec!["pin", "remember", "foldercolor", "compare"]);
         }
         groups.push(vec!["refresh", "sort", "undo", "settings", "palette"]);
     } else {
@@ -504,6 +597,9 @@ fn context_menu(a: &App) -> AnyView {
         }
         groups.push(vec!["copy", "cut", "copyPath", "rename", "duplicate"]);
         let mut manage = vec!["collect", "tags", "zip"];
+        if color_target(a).is_some() {
+            manage.push("foldercolor");
+        }
         if count == 1 && a.pane().current().is_some_and(|e| !e.dir && e.ext == "zip") {
             manage.push("extract")
         }
@@ -512,9 +608,11 @@ fn context_menu(a: &App) -> AnyView {
             groups.push(vec!["othercopy", "othermove"])
         }
         if count == 1 {
-            groups.push(vec!["reveal", "props"])
+            groups.push(vec!["reveal", "props", "shellmenu"])
+        } else {
+            groups.push(vec!["shellmenu"])
         }
-        groups.push(vec!["delete"]);
+        groups.push(vec!["recycle", "delete"]);
     }
     view!{<div class="menu">{groups.into_iter().map(|items|view!{
         <div class="context-group">{items.into_iter().filter_map(|id|COMMANDS.iter().find(|c|c.0==id)).map(|c|view!{
@@ -524,6 +622,9 @@ fn context_menu(a: &App) -> AnyView {
 }
 fn dialog_content(a: &App) -> AnyView {
     let m = a.modal.as_str();
+    if m == "welcome" {
+        return desktop::welcome(a);
+    }
     let title = match m {
         "quick" => {
             track_preview();
@@ -537,7 +638,7 @@ fn dialog_content(a: &App) -> AnyView {
         "updates" => a.tr("Оновлення Viter Files|Viter Files updates").into(),
         "report" => a.tr("Результат|Result").into(),
         "tabmenu" => a.tr("Вкладка|Tab").into(),
-        "confirmimport" => a.tr("Перевірте параметри|Review settings").into(),
+        "imported" => a.tr("Профіль застосовано|Profile applied").into(),
         "shortcut" => a.tr("Комбінація клавіш|Shortcut").into(),
         _ => label(a, m),
     };
@@ -555,11 +656,25 @@ fn dialog_content(a: &App) -> AnyView {
  </div>
  }.into_any()
  },
- "quick"=>view!{<div class="stage">{media(a,&a.quick[a.position])}</div><div class="group">{btn("prevfile","arrow-left",a.tr("Назад|Previous"),false)}{commands(a,&["open","reveal"])}
+ "quick"=>view!{<div class="stage">{media(a,&a.quick[a.position])}</div>
+ {a.exif.as_ref().map(|info|view!{<dl class="quick-exif">{smart::exif_rows(a,info)}</dl>})}
+ <div class="group">{btn("prevfile","arrow-left",a.tr("Назад|Previous"),false)}{commands(a,&["open","reveal"])}
  {(a.quick[a.position].ext=="pdf"&&!a.preview.0.is_empty()).then(||view!{<button disabled=a.pdf_page==0 data-act="pdfprev">"‹"</button>{a.preview.1.clone()}<button disabled=a.preview.1.split_whitespace().last().and_then(|s|s.parse::<u32>().ok()).is_none_or(|n|a.pdf_page+1>=n) data-act="pdfnext">"›"</button>})}
- {a.preview.0.starts_with("data:").then(||view!{<button data-act="fit">{a.tr("Вписати|Fit").to_string()}</button><button data-act="less">"−"</button><button data-act="larger">"+"</button>})}
+ {a.preview.0.starts_with("data:").then(||zoom_controls(a))}
  {btn("nextfile","arrow-right",a.tr("Далі|Next"),false)}</div>}.into_any(),
- "report"|"confirmimport"=>view!{<pre>{a.form.clone()}</pre>{(m=="confirmimport").then(||btn("confirmimport","check",a.tr("Застосувати|Apply"),true))}}.into_any(),
+ "report"=>view!{<pre>{a.form.clone()}</pre>}.into_any(),
+ "import"=>import_view(a),
+ "imported"=>view!{
+    <p role="status">{a.tr("Зміни збережено. Ви можете повернути попередні налаштування.|Changes saved. You can restore the previous settings.").to_owned()}</p>
+    <div class="group">
+       {btn("undo-import","history",a.tr("Скасувати імпорт|Undo import"),true)}
+       <div class="grow"></div>
+       <button class="primary" id="profile-done" data-act="cancel">{a.tr("Готово|Done").to_owned()}</button>
+    </div>
+ }.into_any(),
+ "panels"=>panels(a),
+ "foldercolor"=>choose_color(a),
+ "background"=>appearance::background(a),
  "updates"=>updates::panel(a),
  "settings"=>settings(a),
  "content"=>tools::search_dialog(a),
@@ -571,8 +686,16 @@ fn dialog_content(a: &App) -> AnyView {
  <div class="line">{btn("default-key","refresh-cw",a.tr("Стандартна|Default"),true)}<div class="grow"></div><button id="apply" class="primary" data-act="apply">{a.tr("Зберегти|Save").to_owned()}</button></div>
  }.into_any(),
  "sort"=>view!{<div class="menu">{["Релевантність|Relevance","Назва|Name","Змінено|Modified","Тип|Type","Розмір|Size","Теги|Tags","Папка|Folder"].iter().enumerate().map(|(i,s)|toggle(&format!("sortby:{i}"),"",a.tr(s),a.loc().sort==i as u8,true)).collect_view()}</div>}.into_any(),
- "shelf"=>view!{{a.shelf.iter().enumerate().map(|(i,e)|view!{<div class="line">{graphic(a,e)}<span>{e.path.clone()}</span>{btn(&format!("remove:{i}"),"x",a.tr("Прибрати|Remove"),false)}</div>}).collect_view()}
+ "shelf"=>view!{
+ {(a.private_session||a.prefs.private).then(||view!{<small class="wb-hint">{a.tr("У приватному режимі полиця діє лише до закриття вікна.|In private mode the shelf lasts only until the window closes.").to_owned()}</small>})}
+ {a.shelf.iter().enumerate().map(|(i,e)|view!{<div class="line">{graphic(a,e)}<span>{e.path.clone()}</span>{btn(&format!("remove:{i}"),"x",a.tr("Прибрати|Remove"),false)}</div>}).collect_view()}
  {if a.shelf.is_empty(){view!{<p>{a.tr("Виберіть файли та натисніть Ctrl+Shift+P|Select files and press Ctrl+Shift+P").to_owned()}</p>}.into_any()}else{view!{<div class="group">{commands(a,&["shelfcopy","shelfmove","shelfzip","shelfclear"])}</div>}.into_any()}}}.into_any(),
+ "tagmanager"=>smart::tag_manager_modal(a),
+ "index"=>smart::index_modal(a),
+ "remote"=>hub::remote_modal(a),
+ "semantic"=>hub::semantic_modal(a),
+ "ocr"=>hub::ocr_modal(a),
+ "folderchat"=>hub::chat_modal(a),
  "more"|"palette"|"tabmenu"|"keys"=>{
  let mut ids=vec!["content","mkdir","file","paste","pin","save","remember","forgetview","saveworkspace","loadworkspace","compare","undo","journal","settings","palette"];
  if !a.loc().selected.is_empty(){ids.splice(0..0,["delete","open","quick","copy","cut","copyPath","collect","rename","tags","duplicate","zip","props","reveal"]);if a.loc().selected.len()>1{ids.extend(["organize","duplicates"])}
@@ -586,11 +709,13 @@ fn dialog_content(a: &App) -> AnyView {
  <small id="no-commands" hidden>{a.tr("Нічого не знайдено|No matching commands").to_owned()}</small>})}
  <div class="menu">{ids.iter().filter_map(|id|COMMANDS.iter().find(|c|c.0==*id)).map(|c|view!{<button class="cmd" data-keywords=format!("{} {}",c.0,c.1) data-act=if m=="keys"{format!("shortcut:{}",c.0)}else{c.0.to_string()}>{icon(c.2)}{a.tr(c.1).to_owned()}<kbd>{key_for(a,c).to_string()}</kbd></button>}).collect_view()}</div>}.into_any()
  },
- "export"=>view!{<textarea readonly>{a.form.clone()}</textarea>}.into_any(),
+ "export"=>export_view(a),
  _=>view!{<form on:submit=move|e|e.prevent_default()>
  <input id="value" autocomplete="off" aria-label=title.clone() value=a.form.clone()/>
  <p>{a.tr(match m{"index"=>"Лише назви й метадані в цій папці та підпапках. Оновлення вручну.|Names and metadata in this folder and subfolders. Refresh manually.","tags"=>"Теги через кому. Замінює поточні.|Comma separated. Replaces existing tags.","rename"=>"{name}_{date:yyyy-MM-dd}_{n:003}.{ext}","import"=>"JSON","shortcut"=>"Ctrl+Shift+…",_=>""}).to_owned()}</p>
- <button type="button" id="apply" class="primary" data-act="apply">{a.tr("Далі|Continue").to_owned()}</button></form>}.into_any()
+ <button type="button" id="apply" class="primary" data-act="apply">{a.tr("Далі|Continue").to_owned()}</button>
+ {(m=="tags").then(||btn("tagmanager","tags",a.tr("Кольори й об’єднання…|Colors & merge…"),true))}
+ </form>}.into_any()
  };
     view!{<div class=format!("modal {m}")><div class="line top"><h2>{title}</h2><div class="grow"></div>{btn("cancel","x",a.tr("Закрити|Close"),false)}</div>{body}</div>}.into_any()
 }

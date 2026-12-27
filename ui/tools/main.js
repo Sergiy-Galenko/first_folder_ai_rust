@@ -73,9 +73,10 @@ const icons = {
   smart: "heart",
 };
 function icon(id) {
-  const image = node("i", "");
+  const image = node("i", "command-icon");
   image.setAttribute("aria-hidden", "true");
-  image.style.maskImage = `url("icons/${id}.svg")`;
+  image.style.setProperty("--custom-icon", `url("icons/${id}.svg")`);
+  image.style.setProperty("--standard-icon", `url("icons/standard/${id}.svg")`);
   return image;
 }
 let current,

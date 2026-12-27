@@ -20,9 +20,38 @@ struct Options {
     rule: Vec<Rule>,
 }
 #[derive(Deserialize)]
+#[serde(default)]
 struct Rule {
     extensions: String,
     folder: String,
+    name_pattern: String,
+    use_regex: bool,
+    kind: String,
+    min_mb: Option<f64>,
+    max_mb: Option<f64>,
+    min_age_days: Option<u32>,
+    subfolder_by: String,
+    action: String,
+    tags: String,
+    enabled: bool,
+}
+impl Default for Rule {
+    fn default() -> Self {
+        Self {
+            extensions: String::new(),
+            folder: String::new(),
+            name_pattern: String::new(),
+            use_regex: false,
+            kind: String::new(),
+            min_mb: None,
+            max_mb: None,
+            min_age_days: None,
+            subfolder_by: String::new(),
+            action: "move".into(),
+            tags: String::new(),
+            enabled: true,
+        }
+    }
 }
 
 fn selected(paths: &[String]) -> Result<Vec<Entry>> {
@@ -74,14 +103,15 @@ fn rename(e: &Entry, o: &Options, re: Option<&regex::Regex>, i: usize) -> Result
     valid_name(&value)?;
     string(&Path::new(&e.path).with_file_name(value))
 }
-fn add_missing(
-    src: &Path,
-    dst: &Path,
-    files: &mut Vec<Entry>,
-    dests: &mut Vec<String>,
-    conflicts: &mut Vec<String>,
-    report: bool,
-) -> Result<()> {
+#[derive(Default)]
+struct SyncWalk {
+    files: Vec<Entry>,
+    dests: Vec<String>,
+    conflicts: Vec<String>,
+    diff: Vec<Value>,
+}
+
+fn add_missing(src: &Path, dst: &Path, out: &mut SyncWalk, report: bool, side: &str) -> Result<()> {
     let mut walk = walkdir::WalkDir::new(src)
         .min_depth(1)
         .follow_root_links(false)
@@ -96,7 +126,8 @@ fn add_missing(
             }
             continue;
         }
-        let to = guarded(&dst.join(p.strip_prefix(src)?))?;
+        let rel = string(p.strip_prefix(src)?)?;
+        let to = guarded(&dst.join(&rel))?;
         if exists(&to)? {
             let other = entry(&to)?;
             let mismatch = e.dir != other.dir || !other.local();
@@ -105,17 +136,56 @@ fn add_missing(
             if mismatch && e.dir {
                 walk.skip_current_dir();
             }
-            if report
-                && (mismatch
+            if report {
+                if mismatch
                     || (!e.dir
-                        && (e.size != other.size || analysis::hash(p)? != analysis::hash(&to)?)))
-            {
-                conflicts.push(e.path);
+                        && (e.size != other.size || analysis::hash(p)? != analysis::hash(&to)?))
+                {
+                    out.conflicts.push(e.path.clone());
+                    if out.diff.len() < 2000 {
+                        out.diff.push(json!({
+                            "rel": rel,
+                            "state": "diff",
+                            "src": e.path,
+                            "dst": other.path,
+                            "src_size": e.size,
+                            "dst_size": other.size,
+                            "src_mod": e.modified,
+                            "dst_mod": other.modified,
+                            "dir": e.dir,
+                        }));
+                    }
+                } else if !e.dir && e.modified != other.modified && out.diff.len() < 2000 {
+                    out.diff.push(json!({
+                        "rel": rel,
+                        "state": "same-date",
+                        "src": e.path,
+                        "dst": other.path,
+                        "src_size": e.size,
+                        "dst_size": other.size,
+                        "src_mod": e.modified,
+                        "dst_mod": other.modified,
+                        "dir": false,
+                    }));
+                }
             }
         } else if !e.dir || fs::read_dir(p)?.next().is_none() {
-            files.push(e);
-            dests.push(string(&to)?);
-            ensure!(files.len() <= 10000, "10 000");
+            if out.diff.len() < 2000 {
+                out.diff.push(json!({
+                    "rel": rel,
+                    "state": side,
+                    "src": e.path,
+                    "dst": string(&to)?,
+                    "src_size": e.size,
+                    "dst_size": Value::Null,
+                    "src_mod": e.modified,
+                    "dst_mod": "",
+                    "dir": e.dir,
+                }));
+            }
+            out.files.push(e);
+            out.dests.push(string(&to)?);
+            ensure!(out.files.len() <= 10000, "10 000");
         }
     }
     Ok(())
@@ -199,17 +269,17 @@ impl Operations {
                         ensure!(identity(p)? != id, "Вкладені папки • Nested folders")
                     }
                 }
-                let (mut files, mut dests, mut conflicts) = (vec![], vec![], vec![]);
-                add_missing(&src, &dst, &mut files, &mut dests, &mut conflicts, true)?;
+                let mut out = SyncWalk::default();
+                add_missing(&src, &dst, &mut out, true, "only-left")?;
                 if o.both {
-                    add_missing(&dst, &src, &mut files, &mut dests, &mut conflicts, false)?
+                    add_missing(&dst, &src, &mut out, false, "only-right")?
                 }
-                let plan = if files.is_empty() {
+                let plan = if out.files.is_empty() {
                     Plan::default()
                 } else {
-                    self.plan("copy".into(), files, dests)?
+                    self.plan("copy".into(), out.files, out.dests)?
                 };
-                Ok(json!({"plan":plan,"conflicts":conflicts}))
+                Ok(json!({"plan":plan,"conflicts":out.conflicts,"diff":out.diff}))
             }
             "downloads" => Ok(json!(string(&dirs::download_dir().context("Downloads")?)?)),
             "rules" => {
@@ -217,10 +287,28 @@ impl Operations {
                 let folder = guarded(path(&o.dest)?)?;
                 let mut proposals = vec![];
                 ensure!(!undo::in_trash(&folder), "Viter Trash");
+                let mut compiled = Vec::with_capacity(o.rule.len());
                 for r in &o.rule {
+                    if !r.enabled {
+                        compiled.push(None);
+                        continue;
+                    }
                     valid_name(&r.folder)?;
                     ensure!(!undo::is_trash(Path::new(&r.folder)), "Viter Trash");
+                    let action = if r.action == "copy" { "copy" } else { "move" };
+                    let re = if r.use_regex && !r.name_pattern.trim().is_empty() {
+                        Some(
+                            regex::RegexBuilder::new(r.name_pattern.trim())
+                                .case_insensitive(true)
+                                .size_limit(1 << 20)
+                                .build()?,
+                        )
+                    } else {
+                        None
+                    };
+                    compiled.push(Some((r, action, re)));
                 }
+                let today = chrono::Local::now().date_naive();
                 for d in fs::read_dir(&folder)? {
                     let e = entry(&d?.path())?;
                     if e.dir
@@ -233,17 +321,80 @@ impl Operations {
                     {
                         continue;
                     }
-                    if let Some(r) = o.rule.iter().find(|r| {
-                        r.extensions.split(',').any(|x| {
-                            x.trim()
-                                .trim_start_matches('.')
-                                .eq_ignore_ascii_case(&e.ext)
-                                && !e.ext.is_empty()
-                        })
+                    let size_bytes = e.size.unwrap_or(0) as f64;
+                    let file_date = e
+                        .modified
+                        .get(..10)
+                        .and_then(|s| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").ok());
+                    let age_days = file_date.map(|dt| (today - dt).num_days().max(0) as u32);
+                    let folded_name = crate::search::fold(&e.name);
+                    if let Some((r, action, _re)) = compiled.iter().flatten().find(|(r, _, re)| {
+                        let ext_list: Vec<&str> = r
+                            .extensions
+                            .split(',')
+                            .map(|x| x.trim().trim_start_matches('.'))
+                            .filter(|x| !x.is_empty())
+                            .collect();
+                        let ext_ok = ext_list.is_empty()
+                            || (!e.ext.is_empty()
+                                && ext_list.iter().any(|x| x.eq_ignore_ascii_case(&e.ext)));
+                        let kind_ok = r.kind.trim().is_empty()
+                            || e.kind()
+                                == match r.kind.trim() {
+                                    "image" | "photo" => "image",
+                                    "document" => "file-text",
+                                    "audio" => "music",
+                                    "video" => "video",
+                                    "archive" => "archive",
+                                    "code" => "file-code",
+                                    other => other,
+                                };
+                        let pat = r.name_pattern.trim();
+                        let name_ok = pat.is_empty()
+                            || if let Some(rx) = re {
+                                rx.is_match(&e.name)
+                            } else {
+                                folded_name.contains(&crate::search::fold(pat))
+                            };
+                        let min_ok = r.min_mb.is_none_or(|m| size_bytes >= m * 1_000_000.0);
+                        let max_ok = r.max_mb.is_none_or(|m| size_bytes <= m * 1_000_000.0);
+                        let age_ok = r
+                            .min_age_days
+                            .is_none_or(|min_d| age_days.is_some_and(|a| a >= min_d));
+                        // Require at least one criterion so an empty rule never sweeps everything.
+                        let has_condition = !ext_list.is_empty()
+                            || !r.kind.trim().is_empty()
+                            || !pat.is_empty()
+                            || r.min_mb.is_some()
+                            || r.max_mb.is_some()
+                            || r.min_age_days.is_some();
+                        has_condition && ext_ok && kind_ok && name_ok && min_ok && max_ok && age_ok
                     }) {
-                        let dst = guarded(&folder.join(&r.folder).join(&e.name))?;
+                        let mut target_dir = folder.join(&r.folder);
+                        match r.subfolder_by.as_str() {
+                            "month" => {
+                                if let Some(m) = e.modified.get(..7) {
+                                    target_dir = target_dir.join(m);
+                                }
+                            }
+                            "year" => {
+                                if let Some(y) = e.modified.get(..4) {
+                                    target_dir = target_dir.join(y);
+                                }
+                            }
+                            "ext" if !e.ext.is_empty() => {
+                                target_dir = target_dir.join(e.ext.to_uppercase());
+                            }
+                            _ => {}
+                        }
+                        let dst = guarded(&target_dir.join(&e.name))?;
                         if !exists(&dst)? {
-                            proposals.push(json!({"entry":e,"dest":string(&dst)?}))
+                            proposals.push(json!({
+                                "entry": e,
+                                "dest": string(&dst)?,
+                                "action": action,
+                                "tags": r.tags.trim(),
+                            }))
                         }
                     }
                 }
@@ -359,5 +510,80 @@ impl Operations {
             }
             _ => super::ai::request(raw),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extended_rules_and_sync_diff() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let profile = tmp.path().join("profile");
+        let db = Mutex::new(Some(crate::catalog::database(&profile)?));
+        let ops = Operations::default();
+
+        let src = tmp.path().join("src");
+        let dst = tmp.path().join("dst");
+        fs::create_dir(&src)?;
+        fs::create_dir(&dst)?;
+        fs::write(src.join("report_2026.pdf"), vec![b'x'; 200_000])?;
+        fs::write(src.join("tiny.pdf"), b"small")?;
+        fs::write(src.join("shared.txt"), b"left version")?;
+        fs::write(dst.join("shared.txt"), b"right version")?;
+        fs::write(dst.join("only_right.txt"), b"r")?;
+
+        let rules_resp = ops.flow(
+            &db,
+            json!({
+                "op": "rules",
+                "dest": string(&src)?,
+                "rule": [
+                    { "extensions": "pdf", "folder": "Disabled", "enabled": false },
+                    {
+                        "extensions": "pdf",
+                        "folder": "Reports",
+                        "name_pattern": "^report_\\d+",
+                        "use_regex": true,
+                        "min_mb": 0.1,
+                        "subfolder_by": "year",
+                        "action": "copy",
+                        "tags": "Фінанси",
+                        "enabled": true
+                    }
+                ]
+            }),
+        )?;
+        let list = rules_resp.as_array().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0]["entry"]["name"], "report_2026.pdf");
+        assert_eq!(list[0]["action"], "copy");
+        assert_eq!(list[0]["tags"], "Фінанси");
+        assert!(list[0]["dest"].as_str().unwrap().contains("\\Reports\\"));
+
+        let sync_resp = ops.flow(
+            &db,
+            json!({
+                "op": "sync",
+                "paths": [string(&src)?],
+                "dest": string(&dst)?,
+                "both": true
+            }),
+        )?;
+        let diff = sync_resp["diff"].as_array().unwrap();
+        assert!(
+            diff.iter()
+                .any(|d| d["rel"] == "report_2026.pdf" && d["state"] == "only-left")
+        );
+        assert!(
+            diff.iter()
+                .any(|d| d["rel"] == "only_right.txt" && d["state"] == "only-right")
+        );
+        assert!(
+            diff.iter()
+                .any(|d| d["rel"] == "shared.txt" && d["state"] == "diff")
+        );
+        Ok(())
     }
 }

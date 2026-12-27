@@ -83,7 +83,7 @@ try {
     );
     Ok(json!(word))
 }
-pub(super) fn request(o: Value) -> Result<Value> {
+pub(crate) fn request(o: Value) -> Result<Value> {
     match o["op"].as_str().unwrap_or_default() {
         "voice" => voice(),
         "models" => Ok(json!(

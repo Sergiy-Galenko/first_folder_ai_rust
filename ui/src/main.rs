@@ -1,6 +1,13 @@
 mod actions;
+mod address;
+mod appearance;
+mod columns;
+mod desktop;
+mod gestures;
+mod hub;
 mod options;
 mod session;
+mod smart;
 mod tools;
 mod updates;
 mod views;
@@ -30,10 +37,13 @@ extern "C" {
     fn drops(cb: &Closure<dyn Fn(String)>);
 }
 async fn call<T: DeserializeOwned>(r: Request) -> Result<T, String> {
-    let result = rpc(serde_json::to_string(&r).unwrap())
-        .await
-        .map_err(|e| e.as_string().unwrap_or("IPC".into()))?;
-    serde_json::from_str(&result.as_string().unwrap_or_default()).map_err(|e| e.to_string())
+    let result = rpc(serde_json::to_string(&r).unwrap()).await.map_err(|e| {
+        e.as_string().unwrap_or_else(|| {
+            "Зв’язок із застосунком перервано|Connection to the app was interrupted".into()
+        })
+    })?;
+    serde_json::from_str(&result.as_string().unwrap_or_default())
+        .map_err(|_| "Некоректна відповідь застосунку|Invalid application response".to_string())
 }
 fn run<T: DeserializeOwned + 'static>(r: Request, f: impl FnOnce(T) + 'static) {
     spawn_local(async move {
@@ -148,7 +158,7 @@ struct Pane {
     busy: bool,
     omitted: usize,
     filters: Vec<String>,
-    siblings: Vec<String>,
+    columns: columns::Browser,
     width: i32,
     height: i32,
 }
@@ -257,6 +267,25 @@ struct App {
     running: bool,
     serial: u32,
     previous: Prefs,
+    comparison: Option<ProfileComparison>,
+    panel_group: usize,
+    panel_drag: Option<usize>,
+    folder_colors: BTreeMap<String, u8>,
+    art: appearance::Art,
+    temporary_colors: BTreeMap<String, u8>,
+    private_session: bool,
+    tag_list: Vec<TagInfo>,
+    merge_selected: HashSet<String>,
+    merge_target: String,
+    index_status: IndexStatus,
+    index_consent: bool,
+    cache_stats: CacheStats,
+    exif: Option<ExifInfo>,
+    addr: address::AddressBar,
+    integration: IntegrationStatus,
+    mtp_devices: Vec<MtpDevice>,
+    win_recycle: bool,
+    hub: hub::HubState,
     thumbs: BTreeMap<String, String>,
     thumb_order: std::collections::VecDeque<String>,
     thumb_bytes: usize,
@@ -266,7 +295,9 @@ struct App {
     last: f64,
     last_click: (String, f64),
     folders: BTreeMap<String, (u8, u8, bool)>,
-    drag: Option<(usize, usize)>,
+    drag: Option<(usize, usize, u32)>,
+    sweeping: bool,
+    outgoing: bool,
     dragged: bool,
     resize: Option<(bool, i32, i32)>,
 }
@@ -283,6 +314,13 @@ impl App {
     fn tr<'a>(&self, s: &'a str) -> &'a str {
         let (a, b) = s.split_once('|').unwrap_or((s, s));
         if self.prefs.en { b } else { a }
+    }
+    fn diagnostic(&self, text: &str) -> String {
+        let parts = text.split_once('|').or_else(|| text.split_once(" • "));
+        match parts {
+            Some((uk, en)) => if self.prefs.en { en } else { uk }.trim().to_owned(),
+            None => text.to_owned(),
+        }
     }
     fn name(&self, s: &str) -> String {
         if let Some((k, _)) = self.places.iter().find(|(_, p)| p == s) {
@@ -426,7 +464,6 @@ fn load(i: usize, target: Option<Location>, quiet: bool) {
         Query {
             path: l.path.clone(),
             text: l.text.clone(),
-            columns: l.mode == 2,
             scope: l.scope,
             sort: l.sort,
             reverse: l.rev,
@@ -466,7 +503,7 @@ fn load(i: usize, target: Option<Location>, quiet: bool) {
         if read(|a| a.panes[i].id != id) {
             return;
         }
-        if quiet && read(|a| !a.modal.is_empty() || a.drag.is_some()) {
+        if quiet && read(|a| !a.modal.is_empty() || a.drag.is_some() || a.sweeping || a.outgoing) {
             edit(|a| a.panes[i].pending_reload = true);
             return;
         }
@@ -491,10 +528,7 @@ fn load(i: usize, target: Option<Location>, quiet: bool) {
         if quiet
             && read(|a| {
                 let p = &a.panes[i];
-                *p.rows == page.items
-                    && p.siblings == page.siblings
-                    && p.filters == page.filters
-                    && p.omitted == page.omitted
+                *p.rows == page.items && p.filters == page.filters && p.omitted == page.omitted
             })
         {
             return;
@@ -513,7 +547,7 @@ fn load(i: usize, target: Option<Location>, quiet: bool) {
                 tab.back.push(old);
                 tab.next.clear();
                 let loc = &tab.loc;
-                if !loc.path.starts_with('@') && !a.prefs.private {
+                if !loc.path.starts_with('@') && !a.prefs.private && !a.private_session {
                     a.recent.retain(|s| s != &loc.path);
                     a.recent.insert(0, loc.path.clone());
                     a.recent.truncate(32);
@@ -521,7 +555,6 @@ fn load(i: usize, target: Option<Location>, quiet: bool) {
                 }
             }
             p.rows = Rc::new(page.items);
-            p.siblings = page.siblings;
             p.omitted = page.omitted;
             p.filters = page.filters;
             p.cursor_index = p.current_index();
@@ -543,6 +576,7 @@ fn load(i: usize, target: Option<Location>, quiet: bool) {
                 l.anchor = 0;
             }
             p.summarize();
+            columns::sync(p, !quiet && !navigating);
         });
         if !quiet {
             session::save_now()
@@ -561,8 +595,17 @@ fn load(i: usize, target: Option<Location>, quiet: bool) {
         later(move || {
             let id = format!("list{i}");
             if document().get_element_by_id(&id).is_some() {
-                el(&id).set_scroll_top(read(|a| a.panes[i].loc().scroll));
+                let (horizontal, offset) = read(|a| {
+                    let l = a.panes[i].loc();
+                    (l.mode == 3, l.scroll)
+                });
+                if horizontal {
+                    el(&id).set_scroll_left(offset);
+                } else {
+                    el(&id).set_scroll_top(offset);
+                }
                 measure(i);
+                columns::mounted(i, !quiet);
                 if navigating && read(|a| a.active == i && a.panes[i].current_index().is_some()) {
                     reveal_cursor()
                 }
@@ -585,7 +628,12 @@ fn measure(i: usize) {
         p.width = e.client_width();
         p.height = e.client_height();
         if !p.busy {
-            p.loc_mut().scroll = e.scroll_top();
+            let offset = if p.loc().mode == 3 {
+                e.scroll_left()
+            } else {
+                e.scroll_top()
+            };
+            p.loc_mut().scroll = offset.max(0);
         }
         old != (p.width, p.height, p.loc().scroll)
     });
@@ -621,6 +669,7 @@ fn fetch_preview() {
         )
     });
     draw_preview();
+    smart::fetch_exif(item.clone(), id);
     if let Some(e) = item.filter(|x| !x.dir && x.local()) {
         edit(|a| {
             let bound = a.tuning.preview_px;
@@ -637,21 +686,19 @@ fn fetch_preview() {
                     let v = if e.ext == "pdf" {
                         call(Request::Pdf(e.path, e.version, read(|a| a.pdf_page)))
                             .await
-                            .unwrap_or_else(|_| {
-                                (
-                                    String::new(),
-                                    "PDF · Перегляд недоступний / Preview unavailable".into(),
-                                )
-                            })
+                            .unwrap_or_else(|s| (String::new(), read(|a| a.diagnostic(&s))))
                     } else if !mime.is_empty() && read(|a| a.modal == "quick") {
                         match clip(e.path, e.version, mime.into()).await {
                             Ok(url) => (url.as_string().unwrap_or_default(), mime.into()),
-                            Err(err) => (String::new(), err.as_string().unwrap_or_default()),
+                            Err(err) => (
+                                String::new(),
+                                read(|a| a.diagnostic(&err.as_string().unwrap_or_default())),
+                            ),
                         }
                     } else {
                         call(Request::Preview(e.path, e.version, bound))
                             .await
-                            .unwrap_or_else(|s| (String::new(), s))
+                            .unwrap_or_else(|s| (String::new(), read(|a| a.diagnostic(&s))))
                     };
                     if read(|a| id == a.preview_id && matches!(a.modal.as_str(), "" | "quick")) {
                         edit(|a| a.preview = v);
@@ -679,11 +726,13 @@ fn main() {
         document().body().unwrap().append_child(&node).unwrap();
     }));
     leptos::mount::mount_to_body(Root);
+    desktop::init_chrome();
     spawn_local(async {
         let Startup {
             revisions,
             version,
             tuning,
+            private_session,
             places,
             saved,
         } = match call::<Startup>(Request::Startup).await {
@@ -712,18 +761,34 @@ fn main() {
         if !prefs.valid() {
             prefs = Prefs::default()
         }
+        let welcome = !private_session && prefs.ask_desktop != Some(false);
+        let repeat = prefs.ask_desktop == Some(true);
         let pins = get!("@pins", Vec<String>);
-        let recent = get!("@recent", Vec<String>);
+        let recent = if private_session {
+            Vec::new()
+        } else {
+            get!("@recent", Vec<String>)
+        };
+        let shelf = if private_session {
+            Vec::new()
+        } else {
+            get!("@shelf", Vec<Entry>)
+        };
         let smart = get!("smart",BTreeMap<String,Location>);
         let folder_options = get!("folders",BTreeMap<String,(u8,u8,bool)>);
         change(|a| {
             a.version = version;
             a.tuning = tuning;
+            a.private_session = private_session;
             a.folders = folder_options;
+            a.folder_colors = get!("folder-colors",BTreeMap<String,u8>);
+            a.art = appearance::Art::restore(&saved);
+            a.art.paint();
             a.places = places;
             a.prefs = prefs;
             a.pins = pins;
             a.recent = recent;
+            a.shelf = shelf;
             a.smart = smart;
             let start = a
                 .places
@@ -737,19 +802,32 @@ fn main() {
                 p.tabs[0].loc = Location::new(&start);
                 p.tabs[0].loc.mode = a.prefs.mode;
             }
-            session::restore(a, saved.get("@session"));
+            if !private_session {
+                session::restore(a, saved.get("@session"));
+            }
         });
+        smart::load_tag_colors();
+        smart::load_index_status();
+        smart::load_cache_stats();
+        smart::load_integration();
+        smart::load_mtp();
+        smart::load_delete_mode();
         input("search").set_value(&read(|a| a.loc().text.clone()));
         load(0, None, false);
         if read(|a| a.prefs.split) {
             load(1, None, false)
+        }
+        if welcome {
+            actions::show("welcome", if repeat { "ask".into() } else { String::new() });
         }
         refresh_space();
         gloo_timers::callback::Interval::new(30_000, refresh_space).forget();
         tools::queue_status();
         run(Request::Recovery, |count: u32| {
             if count > 0 {
-                error(format!("Незавершені операції • Pending: {count} · Ctrl+J"))
+                error(format!(
+                    "Незавершені операції: {count} · Ctrl+J|Pending operations: {count} · Ctrl+J"
+                ))
             }
         });
         // Layout changes (planner, filters, alerts) can resize lists without a window resize.
@@ -763,7 +841,11 @@ fn main() {
             }
             resize.forget();
         }
+        columns::observe();
         let cb = Closure::new(|s: String| {
+            if read(|a| a.outgoing) {
+                return;
+            }
             if let Ok(paths) = serde_json::from_str::<Vec<String>>(&s) {
                 let files = paths
                     .into_iter()
@@ -778,6 +860,8 @@ fn main() {
         drops(&cb);
         cb.forget();
         gloo_timers::callback::Interval::new(tuning.watch_ms, || {
+            columns::poll(0);
+            columns::poll(1);
             if read(|a| a.running) {
                 if read(|a| a.plan.action == "copy") {
                     tools::queue_status()
@@ -792,6 +876,9 @@ fn main() {
                 let Some(id) = edit(|a| {
                     let p = &mut a.panes[i];
                     if a.running
+                        || a.drag.is_some()
+                        || a.sweeping
+                        || a.outgoing
                         || !a.modal.is_empty()
                         || p.checking
                         || p.busy

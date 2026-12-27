@@ -91,6 +91,40 @@ pub fn download(index: usize) {
         });
     });
 }
+pub fn install(index: usize) {
+    let Phase::Checked(info) = PHASE.with(|s| s.get_untracked()) else {
+        return;
+    };
+    let Some(file) = info.files.get(index).cloned() else {
+        return;
+    };
+    RECEIVED.with(|s| s.set(0));
+    set(Phase::Downloading {
+        version: info.version.clone(),
+        size: file.size,
+        stopping: false,
+    });
+    spawn_local(async move {
+        let poll = gloo_timers::callback::Interval::new(350, || {
+            spawn_local(async {
+                if let Ok(n) = call::<u64>(Request::UpdateProgress).await
+                    && busy()
+                {
+                    RECEIVED.with(|s| s.update(|v| *v = (*v).max(n)));
+                }
+            });
+        });
+        let result = call::<String>(Request::InstallUpdate {
+            version: info.version,
+            sha256: file.sha256,
+        })
+        .await;
+        drop(poll);
+        if let Err(e) = result {
+            set(Phase::Error(e));
+        }
+    });
+}
 pub fn cancel() {
     if let Phase::Downloading {
         stopping: false, ..
@@ -151,6 +185,7 @@ pub fn panel(a: &App) -> AnyView {
                     <div><strong>{tr(if f.installer{"Інсталятор|Installer"}else{"Окремий EXE|Portable EXE"})}</strong>
                     <div class="sub">{a.bytes(Some(f.size))}</div></div>
                     <div class="grow"></div>
+                    {f.installer.then(|| action_button(a,&format!("install-update:{i}"),"refresh-cw","Встановити в 1 клік|Install (1-click)"))}
                     {action_button(a,&format!("download-update:{i}"),"download","Завантажити|Download")}
                     </div>
                 }).collect_view()}

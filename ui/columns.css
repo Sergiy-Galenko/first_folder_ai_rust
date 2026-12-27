@@ -1,0 +1,119 @@
+/* Miller browser. Other modes keep the list as a flex item of .browser. */
+.miller-current {
+  display: contents;
+}
+.miller-grip {
+  display: none;
+}
+.mode2 .browser {
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  overflow-anchor: none;
+  border-top: 1px solid var(--divider);
+}
+.mode2 :is(.miller-current, .miller-level) {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  position: relative;
+  min-height: 0;
+  border-inline-end: 1px solid var(--divider);
+}
+.miller-title {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  border-radius: 0;
+  background: var(--inspector);
+  border-bottom: 1px solid var(--divider);
+  color: var(--muted);
+  min-height: max(35px, 2.2em);
+  padding-inline: 15px;
+  font-size: max(13px, 0.92em);
+  font-weight: 600;
+}
+.miller-current .miller-title {
+  color: var(--text);
+  background: color-mix(in srgb, var(--accent) 5%, var(--canvas));
+}
+.miller-list {
+  overflow: auto;
+  overflow-anchor: none;
+  flex: 1;
+  overscroll-behavior-y: contain;
+}
+.miller-list, .mode2 .list {
+  padding: 0 6px;
+}
+.miller-note {
+  padding: 12px;
+  color: var(--muted);
+  font-size: max(13px, 0.92em);
+}
+.miller-entry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  border-radius: 6px;
+  height: var(--unit);
+}
+.miller-entry:hover {
+  background: var(--hover);
+}
+.miller-entry.branch {
+  background: var(--selected);
+  box-shadow: inset 3px 0 var(--accent);
+  font-weight: 600;
+}
+.miller-entry > i, .miller-title > i {
+  color: var(--muted);
+  width: 14px;
+}
+.miller-entry.branch > i {
+  color: var(--accent);
+}
+.miller-name, .miller-title span {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  text-align: start;
+}
+.miller-list:focus-visible:has(.pointed) {
+  outline: none;
+}
+.miller-list:focus-visible .pointed {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.mode2 .miller-grip {
+  display: block;
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: -4px;
+  width: 7px;
+  cursor: col-resize;
+  touch-action: none;
+  z-index: 1;
+}
+.miller-grip:is(:hover,:focus-visible,:active)::before {
+  content: "";
+  position: absolute;
+  inset: 0 2px;
+  background: var(--focus);
+}
+@media (forced-colors: active) {
+  .miller-entry.branch {
+    background: Highlight;
+    color: HighlightText;
+    forced-color-adjust: none;
+  }
+  .miller-list:focus-visible .pointed {
+    outline-color: CanvasText;
+    outline-style: dashed;
+  }
+}

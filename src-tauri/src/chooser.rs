@@ -18,7 +18,7 @@ fn command(exe: &str, target: &Path) -> Result<Command> {
             && app
                 .extension()
                 .is_some_and(|s| s.eq_ignore_ascii_case("exe")),
-        "???????? ???????? ???????? .exe ? Choose a local .exe"
+        "Виберіть локальний файл .exe|Choose a local .exe file"
     );
     let mut cmd = Command::new(app);
     cmd.arg(target);
@@ -29,7 +29,7 @@ pub fn open(owner: usize, target: &str, browse: bool) -> Result<()> {
     let path = platform::path(target)?;
     ensure!(
         !target.starts_with(r"\\") && path.exists(),
-        "???????? ????????? ???? ??? ????? ? Local items only"
+        "Виберіть локальний файл або папку|Choose a local file or folder"
     );
     if !browse && path.is_dir() {
         return platform::launch(target, false);
@@ -65,8 +65,8 @@ fn pick(hwnd: HWND, target: &Path) -> Result<()> {
     let mut dialog = OPENFILENAMEW {
         lStructSize: size_of::<OPENFILENAMEW>() as u32,
         hwndOwner: hwnd,
-        lpstrFilter: w!("???????? / Apps (*.exe)\0*.exe\0"),
-        lpstrTitle: w!("???????? ???????? / Choose an app"),
+        lpstrFilter: w!("Застосунки / Apps (*.exe)\0*.exe\0"),
+        lpstrTitle: w!("Виберіть застосунок / Choose an app"),
         lpstrFile: PWSTR(buffer.as_mut_ptr()),
         nMaxFile: buffer.len() as u32,
         Flags: OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER,
@@ -91,7 +91,7 @@ mod tests {
         let root = tempfile::tempdir()?;
         let exe = root.path().join("Test App.EXE");
         std::fs::write(&exe, [])?;
-        for name in ["??? ????? & (1)", "???????? %PATH% & 2.txt"] {
+        for name in ["Моя папка & (1)", "Документ %PATH% & 2.txt"] {
             let item = root.path().join(name);
             let cmd = command(&platform::string(&exe)?, &item)?;
             assert_eq!(cmd.get_program(), exe.as_os_str());

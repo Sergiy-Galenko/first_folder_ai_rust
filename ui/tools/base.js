@@ -50,18 +50,25 @@ export function button(label, fn, cls = "") {
   };
   return e;
 }
+// Localize diagnostics only. User filenames and the contents of previews may contain separators.
+export function diagnostic(err) {
+  const message = err instanceof Error ? err.message : String(err ?? "");
+  const delimiter = message.includes("|") ? "|" : " • ";
+  const index = message.indexOf(delimiter);
+  return index < 0 ? message : t(message.slice(0,index),message.slice(index + delimiter.length)).trim();
+}
 export function fail(err) {
   const status = $("#wb-error");
   if (status) {
     status.hidden = false;
-    status.textContent = String(err);
+    status.textContent = diagnostic(err);
   }
 }
 export const rpc = async (req) =>
   JSON.parse(
     await window.__TAURI__.core.invoke("request", {
       payload: JSON.stringify(req),
-    }),
+    }).catch((err) => { throw diagnostic(err); }),
   );
 export const run = (kind, opts = {}) => rpc({ Tool: { kind, ...opts } });
 export const flow = (op, opts = {}) => rpc({ Flow: { op, ...opts } });
