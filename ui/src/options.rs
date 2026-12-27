@@ -94,6 +94,7 @@ pub struct Prefs {
     pub theme: u8,
     pub accent: u8,
     pub icon_set: IconSet,
+    pub file_icons: FileIcons,
     pub font: i32,
     pub face: usize,
     pub mono: usize,
@@ -128,6 +129,7 @@ impl Default for Prefs {
             theme: 0,
             accent: 0,
             icon_set: IconSet::default(),
+            file_icons: FileIcons::default(),
             font: 14,
             face: 0,
             mono: 0,
@@ -422,6 +424,20 @@ pub fn settings(a: &App) -> AnyView {
  </div>
  {desktop::chooser(a,false)}
  {icon_sets(a)}
+ <label class="file-icon-option">{a.tr("Іконки файлів|File icons").to_owned()}
+    <select id="file-icon-mode" on:change=move |e| {
+        let index=event_target::<web_sys::HtmlSelectElement>(&e).selected_index();
+        if let Some(&mode)=FileIcons::ALL.get(index as usize) {
+            remember_control();
+            change(|a| a.prefs.file_icons=mode);
+            persist();
+        }
+    }>
+        {FileIcons::ALL.into_iter().map(|mode|view!{
+            <option selected=mode==p.file_icons>{a.tr(mode.title()).to_owned()}</option>
+        }).collect_view()}
+    </select>
+ </label>
  <div class="group">{["Мінімальний|Minimal","Розробка|Development","Фото|Photo","Документи|Documents"].iter().enumerate().map(|(i,s)|btn(&format!("profile:{i}"),"",a.tr(s),true)).collect_view()}</div>
  <div class="line update-settings"><strong>{format!("Viter Files  {}",a.version)}</strong><div class="grow"></div>{updates::button(a)}</div>
  <details class="auto-tuning">

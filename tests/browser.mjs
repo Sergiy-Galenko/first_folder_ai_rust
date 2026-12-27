@@ -1,11 +1,12 @@
 // WebView2 integration checks. Uses a new test directory and an isolated browser profile.
 // Run via tests/browser.ps1. No personal files or global display settings are changed.
 import assert from "node:assert/strict";
-import {writeFile, access} from "node:fs/promises";
+import {writeFile, readFile, access} from "node:fs/promises";
 import {join, resolve} from "node:path";
 import {setTimeout as wait} from "node:timers/promises";
 
 const root = process.env.VITER_FIXTURE;
+const version = JSON.parse(await readFile("package.json", "utf8")).version;
 await access(join(root, ".viter-test"));
 const port = Number(process.env.VITER_CDP_PORT);
 async function retry(probe, detail) {
@@ -97,6 +98,10 @@ try{
   await check("macOS toolbar and three accessible window controls", 'document.querySelectorAll(".traffic button[aria-label]").length===3 && document.querySelector(".traffic").offsetWidth>0 && document.querySelector("nav").getBoundingClientRect().top < document.querySelector("article header").getBoundingClientRect().top');
   await wait(360);
   await shot("macos");
+  await until('!!list0.querySelector(".exe viter-icon[data-ready]") && !!list0.querySelector(".ico viter-icon[data-ready]")');
+  await check("EXE and ICO have real Windows icons", '["exe","ico"].every(e=>getComputedStyle(list0.querySelector("."+e+" viter-icon")).backgroundImage.includes("data:image/png;base64,"))');
+  await check("file formats and languages have distinct tiles", '[".py .ft-languages.slot-0",".ts .ft-languages.slot-2",".rs .ft-languages.slot-3",".html .ft-web.slot-0",".pdf .ft-formats.slot-3",".zip .ft-formats.slot-6"].every(s=>list0.querySelector(s))');
+  await shot("file-icons");
   await click(".finder-title button");
   await check("compact title opens full path",'document.querySelector("#address-input").value.toLowerCase().endsWith("files")');
   await key("Escape");
@@ -125,6 +130,19 @@ try{
   await check("Windows list and native frame restored",'!!document.querySelector("main[data-desktop=windows]:not([data-traffic]) .mode0") && !document.querySelector("dialog[open]")');
   await shot("windows");
   await check("translucent window default", 'getComputedStyle(document.querySelector("main")).backgroundColor==="rgba(0, 0, 0, 0)" && !wallpaper.style.backgroundImage && parseInt(getComputedStyle(wallpaper).getPropertyValue("--surface"))<100');
+  async function iconMode(i) {
+    await action("settings");
+    assert.equal(await js('document.querySelector(".update-settings strong").innerText.trim()'), "Viter Files "+version);
+    await js('(()=>{const s=document.getElementById("file-icon-mode");s.selectedIndex='+i+';s.dispatchEvent(new Event("change",{bubbles:true}))})()');
+    await wait(280);
+    await key("Escape");
+  }
+  await iconMode(1);
+  await until('!!list0.querySelector(".txt viter-icon[data-ready]")');
+  await check("Windows associations take precedence", 'list0.querySelector(".txt viter-icon").dataset.nativeIcon===".txt"');
+  await iconMode(2);
+  await reload();
+  await check("pack only preference survives reload", '!list0.querySelector("viter-icon,.filetype")');
   const searchIcon='getComputedStyle(document.querySelector("nav .search i")).maskImage';
   await check("custom icons by default",searchIcon+'.includes("/icons/search.svg") && !!list0.querySelector(".directory-icon") && !!list0.querySelector(".file-text .document-icon")');
   await action("settings");

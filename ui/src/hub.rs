@@ -528,7 +528,7 @@ pub fn chat_modal(a: &App) -> AnyView {
                         <div class="hub-list">
                             {reply.matches.iter().take(30).map(|e| view!{
                                 <button type="button" class="hub-row" data-act=format!("reveal-path:{}", e.path)>
-                                    {if e.dir { folder_icon(a,&e.path) } else { appearance::file_icon(a.prefs.icon_set,&e.ext,e.kind()) }}
+                                    {if e.dir { folder_icon(a,&e.path) } else { file_types::entry_icon(a,e) }}
                                     <span>{e.name.clone()}</span>
                                     <small>{a.bytes(e.size)}</small>
                                 </button>

@@ -583,9 +583,9 @@ fn slice(i: usize, n: usize) -> AnyView {
                 view!{<span class="glyph folder">{folder_icon(a,&path)}</span>}.into_any()
             } else {
                 let ext=name.rsplit_once('.').map(|(_,ext)|ext.to_ascii_lowercase()).unwrap_or_default();
-                let file=Entry{ext,..Default::default()};
+                let file=Entry{ext,path:path.clone(),name:name.clone(),..Default::default()};
                 let kind=file.kind();
-                view!{<span class=format!("glyph {kind}")>{appearance::file_icon(a.prefs.icon_set,&file.ext,kind)}</span>}.into_any()
+                view!{<span class=format!("glyph {kind}")>{file_types::entry_icon(a,&file)}</span>}.into_any()
             };
             view!{
                 <div class="miller-entry" role="option"

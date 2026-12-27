@@ -26,8 +26,10 @@ foreach ($n in 1..90) {
     [IO.File]::WriteAllText((Join-Path $sub 'proof.txt'), "Test $n")
 }
 Copy-Item -LiteralPath 'ui\icons\viter-files.png' -Destination (Join-Path $files 'Artwork.png')
+Copy-Item -LiteralPath 'src-tauri\icons\viter-files.ico' -Destination (Join-Path $files 'Icon.ico')
+Copy-Item -LiteralPath $Exe -Destination (Join-Path $files 'Launch.exe')
 # File names cover all icon categories. The app never opens these placeholders.
-foreach ($name in @('Backup.zip','Budget.xlsx','Canvas.svg','Demo.pptx','Draft.docx','Example.rs','Footage.mp4','Installer.msix','Invoice.pdf','Melody.mp3','Metadata.dat')) {
+foreach ($name in @('App.py','Backup.zip','Budget.xlsx','Canvas.svg','Demo.pptx','Draft.docx','Example.rs','Footage.mp4','Index.html','Installer.msix','Invoice.pdf','Main.ts','Melody.mp3','Metadata.dat')) {
     [IO.File]::WriteAllText((Join-Path $files $name), '')
 }
 $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)

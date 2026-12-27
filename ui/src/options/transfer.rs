@@ -6,6 +6,7 @@ const FIELDS: &[(&str, &str)] = &[
     ("theme", "Тема|Theme"),
     ("accent", "Акцент|Accent"),
     ("icon_set", "Набір іконок|Icon set"),
+    ("file_icons", "Іконки файлів|File icons"),
     ("desktop", "Стиль інтерфейсу|Interface style"),
     ("face", "Шрифт|Font"),
     ("mono", "Моноширинний шрифт|Monospace font"),
@@ -84,6 +85,7 @@ impl ProfileComparison {
         const ADDED_IN_V2: [&str; 5] = ["face", "mono", "weight", "lines", "panels"];
         let local = if version == 1 { &LEGACY_LOCAL[..] } else { &[] };
         let fields = FIELDS.iter().filter(|(key, _)| match *key {
+            "file_icons" => version >= 3 && map.contains_key("file_icons"),
             "icon_set" | "desktop" => version >= 3,
             key if ADDED_IN_V2.contains(&key) => version >= 2,
             _ => true,
@@ -137,6 +139,11 @@ fn describe(a: &App, d: &Difference, new: bool) -> String {
     if d.key == "icon_set" {
         return serde_json::from_value::<IconSet>(v.clone())
             .map(|set| a.tr(set.title()).to_owned())
+            .unwrap_or_default();
+    }
+    if d.key == "file_icons" {
+        return serde_json::from_value::<FileIcons>(v.clone())
+            .map(|mode| a.tr(mode.title()).to_owned())
             .unwrap_or_default();
     }
     if d.key == "keys" {
@@ -477,6 +484,7 @@ mod tests {
             IconSet::Custom
         );
         data[0] = 2.into();
+        data[1].as_object_mut().unwrap().remove("file_icons");
         data[1].as_object_mut().unwrap().remove("desktop");
         let old = ProfileComparison::parse(&standard, &data.to_string()).unwrap();
         assert_eq!(old.merged(&standard).unwrap().icon_set, IconSet::Standard);
@@ -502,6 +510,19 @@ mod tests {
         assert_eq!(merged.ask_desktop, local.ask_desktop);
     }
     #[test]
+    fn file_icon_preference_is_optional_in_existing_profiles() {
+        let base = Prefs {
+            file_icons: FileIcons::Windows,
+            ..Default::default()
+        };
+        let mut data: Value = serde_json::from_str(&portable(&Prefs::default())).unwrap();
+        let diff = ProfileComparison::parse(&base, &data.to_string()).unwrap();
+        assert_eq!(diff.merged(&base).unwrap().file_icons, FileIcons::Auto);
+        data[1].as_object_mut().unwrap().remove("file_icons");
+        let old = ProfileComparison::parse(&base, &data.to_string()).unwrap();
+        assert_eq!(old.merged(&base).unwrap().file_icons, FileIcons::Windows);
+    }
+    #[test]
     fn migration_and_untrusted_json() {
         let base = Prefs::default();
         let mut v = serde_json::to_value(&base).unwrap();
@@ -512,6 +533,7 @@ mod tests {
             "panels",
             "lines",
             "icon_set",
+            "file_icons",
             "desktop",
             "ask_desktop",
         ] {

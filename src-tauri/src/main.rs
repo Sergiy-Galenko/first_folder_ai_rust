@@ -9,13 +9,13 @@ mod chooser;
 mod drag;
 mod errors;
 mod exif;
+mod file_icons;
 mod indexer;
 mod integration;
 mod mtp;
 mod ocr;
 mod operations;
 mod platform;
-mod file_icons;
 mod preview;
 mod remote;
 #[cfg(feature = "render-tests")]
@@ -192,7 +192,10 @@ fn response(app: tauri::AppHandle, r: Request) -> Result<String> {
             Ok(serde_json::to_string(&preview::pdf(&s, &v, i)?)?)
         }
         Request::FileIcons(keys) => {
-            ensure!(keys.len() <= 16 && keys.iter().all(|s| s.len() <= 32768), "Icon batch");
+            ensure!(
+                keys.len() <= 16 && keys.iter().all(|s| s.len() <= 32768),
+                "Icon batch"
+            );
             Ok(serde_json::to_string(&file_icons::load(&keys))?)
         }
         Request::Preview(s, v, b) => {

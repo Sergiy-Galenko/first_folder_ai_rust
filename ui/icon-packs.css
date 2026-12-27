@@ -17,7 +17,57 @@
   --col1: 2.1%; --col2: 34.2%; --col3: 65.6%; --col4: 97.9%;
   --row1: 3.1%; --row2: 49.9%; --row3: 96.8%;
 }
-.viter-sprite:is(.pack-glass,.pack-graphite,.pack-spectrum) { background-size: 420.93% auto; }
+.ft-languages {
+  background-image: url("icons/languages.png");
+  --col1: 3.35%; --col2: 34.51%; --col3: 65.62%; --col4: 96.74%;
+  --row1: 4.1%; --row2: 50%; --row3: 96.23%;
+}
+.ft-web {
+  background-image: url("icons/web.png");
+  --col1: 2.72%; --col2: 34.28%; --col3: 65.76%; --col4: 97.33%;
+  --row1: 4.58%; --row2: 50.27%; --row3: 96.09%;
+}
+.ft-formats {
+  background-image: url("icons/formats.png");
+  --col1: 1.27%; --col2: 33.97%; --col3: 66.49%; --col4: 99.1%;
+  --row1: 3.77%; --row2: 50.47%; --row3: 97.57%;
+}
+.viter-sprite:is(.pack-glass,.pack-graphite,.pack-spectrum,.filetype) { background-size: 420.93% auto; }
+:is(.slot-0,.slot-4,.slot-8) { background-position-x: var(--col1); }
+:is(.slot-1,.slot-5,.slot-9) { background-position-x: var(--col2); }
+:is(.slot-2,.slot-6,.slot-10) { background-position-x: var(--col3); }
+:is(.slot-3,.slot-7,.slot-11) { background-position-x: var(--col4); }
+:is(.slot-0,.slot-1,.slot-2,.slot-3) { background-position-y: var(--row1); }
+:is(.slot-4,.slot-5,.slot-6,.slot-7) { background-position-y: var(--row2); }
+:is(.slot-8,.slot-9,.slot-10,.slot-11) { background-position-y: var(--row3); }
+viter-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 1em;
+  height: 1em;
+  background: center / contain no-repeat;
+  pointer-events: none;
+  forced-color-adjust: none;
+}
+viter-icon[data-ready] > * { display: none; }
+viter-icon.shortcut { position: relative; }
+viter-icon.shortcut::after {
+  content: "↗";
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  padding: .07em;
+  font: bold max(10px, .35em)/1 "Segoe UI Symbol", sans-serif;
+  color: #1358aa;
+  background: white;
+  border-radius: 20%;
+  box-shadow: 0 0 1px #000a;
+}
+.hub-row viter-icon { font-size: 18px; }
+.settings .file-icon-option { flex-wrap: wrap; gap: 6px; }
+.file-icon-option select { max-width: 100%; }
 :is(.glyph-folder,.glyph-sheet,.glyph-code) { background-position-x: var(--col1); }
 :is(.glyph-generic,.glyph-photo,.glyph-archive) { background-position-x: var(--col2); }
 :is(.glyph-text,.glyph-audio,.glyph-slides) { background-position-x: var(--col3); }

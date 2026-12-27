@@ -177,7 +177,7 @@ fn graphic(a: &App, e: &Entry) -> AnyView {
     {
         return view! {<img draggable="false" alt="" src=src.clone()/>}.into_any();
     }
-    view!{<span class=format!("glyph {} {}",e.kind(),e.ext.chars().filter(char::is_ascii_alphanumeric).take(8).collect::<String>())>{appearance::file_icon(a.prefs.icon_set,&e.ext,e.kind())}</span>}.into_any()
+    view!{<span class=format!("glyph {} {}",e.kind(),e.ext.chars().filter(char::is_ascii_alphanumeric).take(8).collect::<String>())>{file_types::entry_icon(a,e)}</span>}.into_any()
 }
 fn media(a: &App, e: &Entry) -> AnyView {
     let (url, text) = &a.preview;

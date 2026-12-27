@@ -67,7 +67,8 @@ try {
     }
 
     # Binary Authenticode signature check
-    foreach ($bin in @("target/release/viter.exe", "target/release/bundle/nsis/Viter Files_1.2.1_x64-setup.exe")) {
+    $version = (Get-Content -Raw -LiteralPath 'src-tauri/tauri.conf.json' | ConvertFrom-Json).version
+    foreach ($bin in @("target/release/viter.exe", "target/release/bundle/nsis/Viter Files_${version}_x64-setup.exe")) {
         if (Test-Path -LiteralPath $bin) {
             $sig = Get-AuthenticodeSignature -LiteralPath $bin
             Add-Result "SIGN" $sig.Status "$bin ($($sig.StatusMessage))"

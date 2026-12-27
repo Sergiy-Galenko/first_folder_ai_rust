@@ -5,7 +5,7 @@ import {readFile, readdir} from "node:fs/promises";
 import {dimensions, artwork} from "../ui/tools/portraits.js";
 
 test("the Viter icon atlases and application icon have the expected dimensions", async()=>{
-  for(const pack of ["glass","graphite","spectrum"]){
+  for(const pack of ["glass","graphite","spectrum","languages","web","formats"]){
     const data=await readFile("ui/icons/"+pack+".png");
     assert.deepEqual(dimensions(data),[1448,1086]);
     assert.equal(data[25],6,"RGBA PNG required for "+pack);
